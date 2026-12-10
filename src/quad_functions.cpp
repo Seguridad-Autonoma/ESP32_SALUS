@@ -489,15 +489,31 @@ void requestDirection(QuadDriveDirection direction) {
   portEXIT_CRITICAL(&g_reverseMux);
 }
 
-void updateDirectionState(TickType_t nowTick) {
+bool updateDirectionState(TickType_t nowTick, const HallSpeedSnapshot& hall) {
   if (!g_reverseInitialized) {
-    return;
+    return false;
   }
+
+  constexpr TickType_t kReverseStopQuietTicks = pdMS_TO_TICKS(1000);
+  static TickType_t hallQuietSince = 0;
+  static uint32_t lastHallEdgeCount = 0;
 
   bool applyRelayWrite = false;
   uint8_t relayLevel = LOW;
 
   portENTER_CRITICAL(&g_reverseMux);
+  const bool stoppingReverse =
+      g_reverseCurrentDirection == QuadDriveDirection::kReverse &&
+      g_reverseRequestedDirection == QuadDriveDirection::kForward;
+  // Start measuring after braking begins. An invalid Hall state or any new
+  // edge restarts the dwell, even if the reported speed has already timed out.
+  const bool hallValid = hall.driverReady && hall.hallMask > 0 && hall.hallMask < 7;
+  if (!stoppingReverse || g_reverseSwitchPhase != ReverseSwitchPhase::kPreDelay ||
+      !hallValid || hall.isrCount != lastHallEdgeCount) {
+    hallQuietSince = nowTick;
+  }
+  lastHallEdgeCount = hall.isrCount;
+  const bool hallStopped = hallValid && (nowTick - hallQuietSince) >= kReverseStopQuietTicks;
   switch (g_reverseSwitchPhase) {
     case ReverseSwitchPhase::kIdle:
       if (g_reverseRequestedDirection != g_reverseCurrentDirection) {
@@ -506,7 +522,12 @@ void updateDirectionState(TickType_t nowTick) {
       }
       break;
     case ReverseSwitchPhase::kPreDelay:
-      if ((nowTick - g_reversePhaseStartTick) >= g_reverseConfig.preSwitchDelay) {
+      if (g_reverseRequestedDirection == g_reverseCurrentDirection) {
+        g_reverseSwitchPhase = ReverseSwitchPhase::kIdle;
+        break;
+      }
+      if ((!stoppingReverse || hallStopped) &&
+          (nowTick - g_reversePhaseStartTick) >= g_reverseConfig.preSwitchDelay) {
         g_reverseCurrentDirection = g_reverseRequestedDirection;
         g_reverseRelayEnergized = directionToRelayEnergized(g_reverseCurrentDirection);
         relayLevel = relayLevelFromEnergized(g_reverseRelayEnergized);
@@ -534,6 +555,7 @@ void updateDirectionState(TickType_t nowTick) {
   if (applyRelayWrite) {
     digitalWrite(g_reverseConfig.relayPin, relayLevel);
   }
+  return stoppingReverse;
 }
 
 void getDirectionState(QuadDriveDirection& directionOut, bool& switchingOut, bool& relayEnergizedOut) {
@@ -1772,7 +1794,12 @@ void taskQuadDriveControl(void* parameter) {
         requestDirection(QuadDriveDirection::kForward);
       }
     }
-    updateDirectionState(sampleTick);
+    HallSpeedSnapshot directionHall{};
+    hallSpeedGetSnapshot(directionHall);
+    const bool stoppingReverse = updateDirectionState(sampleTick, directionHall);
+    if (stoppingReverse) {
+      speedPidReset();
+    }
     getDirectionState(driveDirection, directionSwitching, relayEnergized);
 
     uint8_t overspeedBrakePercent = 0;
@@ -1781,7 +1808,7 @@ void taskQuadDriveControl(void* parameter) {
       overspeedBrakePercent = clampPercentFromFloat(speedPidBrakePercent);
     }
 
-    const uint8_t appliedBrakePercent = resolveAppliedBrakePercent(rcSafetyLockActive,
+    const uint8_t appliedBrakePercent = resolveAppliedBrakePercent(rcSafetyLockActive || stoppingReverse,
                                                                    piBlocksRc,
                                                                    piEstopActive,
                                                                    piBrakePercent,

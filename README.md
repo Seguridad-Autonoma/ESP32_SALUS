@@ -25,6 +25,10 @@ reversa. La validación física y la carga del firmware están pendientes.
 5. Se ejecuta un autotest del AS5600 (`runAs5600SelfTest`) y se lanza `taskAs5600Monitor`.
 6. La tarea Arduino `loop()` queda como supervisor ligero y solo cede CPU con `vTaskDelay(50 ms)`.
 
+## Salida de reversa
+
+Al soltar la reversa, se inhibe el acelerador y se aplica el freno antes de volver a avance. El GPIO32 mantiene el relé en reversa hasta observar un segundo sin actividad Hall con un estado Hall válido. Si falta esa confirmación, conserva el freno y el relé en reversa. Después de conmutar, se mantiene el retardo existente antes de permitir aceleración.
+
 ## Configuracion WiFi/OTA (platformio.ini)
 
 - El firmware usa build flags para credenciales y parametros de red:
