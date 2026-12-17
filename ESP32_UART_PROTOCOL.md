@@ -386,3 +386,23 @@ tracción o de los actuadores. No se añade tráfico UART.
 Simulación local con `python3 tools/tests/steering_interlock_regression.py`.
 Validar en banco desconexión, lectura anómala, inmovilización efectiva,
 recuperación aislada, retención ante órdenes nuevas y arranque con sensor ausente.
+
+#### Opción de pausa por muestra aislada en modo 5
+
+Extensión optativa v4 de ObserveSet. Solo se acepta código 254 en una sesión
+nueva de patrulla con secuencia 1 y token vigente. Arranca en pausa, sin
+pulsos. La versión anterior rechaza este código. Mantener el emparejamiento
+por revisión. Sin esta opción sigue vigente la política anterior para 0xffff.
+
+Con 254, una muestra rechazada con el único indicador 2048 puede suspender
+los pulsos sin perder la sesión. Se conserva el corte del acelerador y del
+puente. Para compensar de nuevo se necesitan las tres muestras del filtro,
+al menos 1000 ms desde la anomalía y una renovación activa válida posterior.
+Las pausas 255 no reanudan. Una segunda falla dentro de 60 s o durante la
+espera cancela la compensación. No cambia el bloqueo de tracción, que tiene
+sus propios umbrales. El vencimiento UART de 400 ms sigue activo en pausa.
+
+El contador de errores de lectura se consulta con pid.i2c. Se distinguen
+fallos de escritura de registro, finalización de transmisión, respuesta corta,
+byte ausente y palabra fuera de 12 bits. Incluye el autotest de arranque.
+El valor raw de pid.loss por sí solo no permite distinguir estas causas.

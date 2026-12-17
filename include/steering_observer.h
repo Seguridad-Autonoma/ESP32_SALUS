@@ -12,6 +12,10 @@ struct SteeringObserver {
   // Suspend pulses without dropping the lease, refreshing its absolute
   // deadline or changing the token. Resume requires a valid renewal.
   static constexpr uint8_t Pause = 255;
+  // Sequence 1 only. Opt in without authorizing a pulse on the first frame.
+  static constexpr uint8_t ArmSensorRecovery = 254;
+  bool recoverSensor = false;
+  uint32_t faultAt = 0;
   uint8_t adjustment = 0;
   uint8_t mode = 0, stable = 0, cooldown = 0;
   Reason reason = Boot;
@@ -23,10 +27,12 @@ struct SteeringObserver {
   void sensorFault(uint32_t now) {
     expire(now);
     if (!mode) return;
-    if (mode != Patrol || faultSeen) {
+    if (mode != Patrol || sensorHold ||
+        (faultSeen && (!recoverSensor || now - faultAt < 60000u))) {
       stop(Ineligible);
       return;
     }
+    faultAt = now;
     faultSeen = sensorHold = true;
     sensorReady = false;
     lastAngle = INT16_MAX;  // discard pre-fault rest history
@@ -35,7 +41,7 @@ struct SteeringObserver {
   }
 
   void stop(Reason why) {
-    sensorHold = sensorReady = faultSeen = false;
+    recoverSensor = sensorHold = sensorReady = faultSeen = false;
     if (++token == 0) ++token;
     mode = stable = cooldown = adjustment = 0;
     extension = proposed = 0;
@@ -50,24 +56,26 @@ struct SteeringObserver {
     expire(now);
     if (!key || key != token || profile < 1 || profile > Patrol) return false;
     const bool drive = profile == Active || profile == Patrol;
+    const bool arm = !mode && profile == Patrol && seq == 1 && code == ArmSensorRecovery;
     const bool pause = drive && code == Pause;
     if (pause && mode != profile) return false;
-    if (!pause && (drive ? (code < 128 || code > 219) : code != 0)) return false;
+    if (!pause && !arm && (drive ? (code < 128 || code > 219) : code != 0)) return false;
     if (mode && mode != profile && (actuating() || drive)) return false;
     if (mode) {
       if (seq <= sequence || (mode == Patrol && seq != sequence + 1u)) return false;
     } else {
       if (seq != 1) return false;
+      recoverSensor = arm;
       started = now;
       samples = proposals = 0;
       reason = Listening;
     }
     if (profile != mode) extension = 0;
-    if (pause) {
+    if (pause || arm) {
       extension = proposed = 0;
       stable = cooldown = 0;
     }
-    adjustment = pause ? Pause : (drive ? code - 128 : 0);
+    adjustment = (pause || arm) ? Pause : (drive ? code - 128 : 0);
     mode = profile;
     sequence = seq;
     if (profile == Patrol && seq == UINT16_MAX) {
@@ -75,7 +83,8 @@ struct SteeringObserver {
       if (++token == 0) ++token;
       sequence = 0;
     }
-    if (sensorHold && sensorReady && !pause) sensorHold = false;
+    if (sensorHold && sensorReady && !pause &&
+        (!recoverSensor || now - faultAt >= 1000u)) sensorHold = false;
     renewed = now;
     return true;
   }

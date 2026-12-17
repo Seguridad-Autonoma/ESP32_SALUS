@@ -220,7 +220,15 @@ int main() {
   } bus;
   assert(readAngleWord(bus, 0x36, 14) == 2048 && bus.index == 2);
   bus.count = 1;
-  assert(readAngleWord(bus, 0x36, 14) == 0xffff && bus.index == 2);
+  AngleError error;
+  assert(readAngleWord(bus, 0x36, 14, &error) == 0xffff && bus.index == 2);
+  assert(error == AngleError::ShortRead);
+  struct LostByte : Bus { int read() { return -1; } } lost;
+  assert(readAngleWord(lost, 0x36, 14, &error) == 0xffff);
+  assert(error == AngleError::MissingByte);
+  struct BadWord : Bus { int read() { return 255; } } badWord;
+  assert(readAngleWord(badWord, 0x36, 14, &error) == 0xffff);
+  assert(error == AngleError::InvalidWord);
   for (unsigned n = 0; n <= 65535; ++n) {
     AngleGuard g;
     assert((g.sample(n) == AngleGuard::Good) == (n < 4096));
@@ -258,6 +266,30 @@ int main() {
     assert(!steeringObserverPending());
     ++key;
   }
+  assert(exchange(14, 60, 26000, key, 0, 0, 1, 5, 254)[4] == 5);
+  for (int i=1; i<=7; ++i) assert(!steeringObserve(true,234,2,11,26000+i*30));
+  assert(exchange(14, 61, 26260, key, 0, 0, 2, 5, 128)[4] == 5);
+  assert(!steeringObserve(false,0,0,0,26300,2048,3,0xffff));
+  assert(steeringObserverPending());
+  for (int i=1; i<=2; ++i) assert(!steeringObserve(false,0,0,0,26300+i*30,4096,3));
+  for (int j=0; j<4; ++j) {
+    for (int i=0; i<5; ++i)
+      assert(!steeringObserve(true,234,2,11,26390+260*j+24*i));
+    assert(exchange(14, 62+j, 26520+260*j, key, 0, 0, 3+j, 5, 128)[4] == 5);
+  }
+  for (int i=1;i<=3;++i) assert(!steeringObserve(true,234,2,11,27300+30*i));
+  assert(steeringObserve(true,234,2,11,27420)==41);
+  assert(!steeringObserve(false,0,0,0,27450,2048,3,0xffff));
+  assert(!steeringObserverPending());
+  SteeringObserver opt;
+  opt.token = 51;
+  assert(!opt.configure(51,1,4,0,254));
+  assert(opt.configure(51,1,5,0,254));
+  assert(!opt.configure(51,2,5,30,254));
+  opt.sensorFault(50);
+  opt.observe(100,200,10,150);
+  assert(!opt.configure(51,2,5,400,128));
+  assert(!opt.mode && !opt.recoverSensor);
   SteeringObserver held;
   held.token = 50;
   assert(held.configure(50, 1, 5, 0, 128));

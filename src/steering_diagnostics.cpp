@@ -459,7 +459,7 @@ int8_t steeringObserve(bool eligible, float angle, float error, int8_t pwm, uint
       observer.expire(nowMs);  // settling never renews the lease
     } else {
       lastLoss = {nowMs, ageTicks, uint16_t(flags ? flags : 512), observer.mode, raw};
-      if (flags == 2048 && raw != 0xffff) observer.sensorFault(nowMs);
+      if (flags == 2048 && (raw != 0xffff || observer.recoverSensor)) observer.sensorFault(nowMs);
       else observer.stop(SteeringObserver::Ineligible);
     }
     if (observer.actuating()) result = observer.proposed;

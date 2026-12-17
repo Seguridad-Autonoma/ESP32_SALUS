@@ -2,17 +2,25 @@
 #include <stdint.h>
 
 // ANGLE is a 12-bit value. Never mask a corrupt upper nibble.
+enum class AngleError : uint8_t { None, Write, Address, ShortRead, MissingByte, InvalidWord };
+
 template<class Bus>
-uint16_t readAngleWord(Bus& bus, uint8_t address, uint8_t reg) {
+uint16_t readAngleWord(Bus& bus, uint8_t address, uint8_t reg, AngleError* error = nullptr) {
+  auto fail = [error](AngleError code) -> uint16_t {
+    if (error) *error = code;
+    return 0xffff;
+  };
+  if (error) *error = AngleError::None;
   bus.beginTransmission(address);
   if (bus.write(reg) != 1) {
     bus.endTransmission(true);
-    return 0xffff;
+    return fail(AngleError::Write);
   }
-  if (bus.endTransmission(false) != 0 || bus.requestFrom(int(address), 2) != 2)
-    return 0xffff;
+  if (bus.endTransmission(false) != 0) return fail(AngleError::Address);
+  if (bus.requestFrom(int(address), 2) != 2) return fail(AngleError::ShortRead);
   const int high = bus.read(), low = bus.read();
-  if (high < 0 || low < 0) return 0xffff;
+  if (high < 0 || low < 0) return fail(AngleError::MissingByte);
+  if (high > 15 && error) *error = AngleError::InvalidWord;
   return uint16_t((high << 8) | low);
 }
 

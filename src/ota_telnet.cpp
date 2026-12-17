@@ -1,5 +1,6 @@
 #include "steering_diagnostics.h"
 #include "steering_interlock.h"
+#include "AS5600.h"
 #include "ota_guard.h"
 #include "ota_telnet.h"
 
@@ -3123,6 +3124,13 @@ void handleTelnetCommand(String line) {
     sendTelnet(String("[OTA] ") + otaGuard::status() +
                (otaGuard::active() ? " motion=inhibited" : " motion=normal-policy") +
                (otaGuard::acceptsUpload() && strlen(OTA_PASSWORD) ? " upload=enabled" : " upload=blocked"));
+    return;
+  }
+  if (parsed.command == "pid.i2c") {
+    const auto stats = angleReadStats();
+    sendTelnet(String("[PID] write=") + stats.write + " address=" + stats.address +
+               " short=" + stats.shortRead + " missing=" + stats.missingByte +
+               " invalid=" + stats.invalidWord);
     return;
   }
   if (parsed.command == "pid.loss") {

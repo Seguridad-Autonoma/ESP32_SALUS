@@ -74,14 +74,8 @@ private:
     bool i2cWrite16(uint8_t reg, uint16_t val);
 };
 
-struct AS5600MonitorConfig {
-    AS5600* sensor;
-    bool log;
-    TickType_t period;
-    TickType_t logInterval;
-};
-
 void runAs5600SelfTest(AS5600& sensor, bool log);
-void taskAs5600Monitor(void* parameter);
+struct AngleReadStats { uint32_t write, address, shortRead, missingByte, invalidWord; };
+AngleReadStats angleReadStats();
 
 #endif // AS5600_H
