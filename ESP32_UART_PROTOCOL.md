@@ -339,8 +339,8 @@ palabras mayores a 4095 y saltos circulares de al menos 240 cuentas
 el nibble alto. El puente de dirección se detiene y el PID se reinicia ante
 una muestra rechazada. Se requieren tres muestras válidas consecutivas para
 retomar el PID. Un salto persistente respecto de la última referencia aceptada
-puede dejar la dirección inhibida. Esta protección local no ordena frenar la
-tracción. Verificar en banco el comportamiento del sistema completo antes de
+puede dejar la dirección inhibida y dispara el bloqueo local descrito abajo.
+Verificar en banco el comportamiento del sistema completo antes de
 autorizar movimiento, incluidos los extremos, el arranque y la pérdida del bus.
 
 Solo el perfil 5 conserva su sesión ante una única anomalía aislada de valor
@@ -360,3 +360,29 @@ la Jetson únicamente después del despliegue. Pruebas locales con
 `bash tools/test_steering_observer.sh /ruta/salus_robot` y
 `bash tools/tests/ota_guard_regression.sh`. Preparar sin transferencia con
 `python3 tools/jetson_ota.py build`.
+
+#### Bloqueo de tracción por dirección
+
+La tarea de tracción consulta el estado local incluso sin sesión adaptativa.
+Al inicializar los servos ordena freno completo. Exige tres lecturas válidas
+antes de permitir tracción. Una primera muestra rechazada corta el acelerador
+en la siguiente decisión de salida sin reducir la demanda de freno existente.
+Un segundo rechazo en menos de 1000 ms, no recuperar la lectura en 120 ms o
+un intervalo de 120 ms sin muestras tras la primera bloquean la tracción y
+ordenan 100 % de freno. La tarea de tracción evalúa el plazo independientemente
+del PID. Los tiempos no incluyen planificación de la tarea ni respuesta del servo.
+
+El diagnóstico pid.loss incluye interlock (0 arranque, 1 habilitable, 2 espera,
+3 fallo de sensor, 4 muestras caducadas). Los estados 3 y 4 activan ESTOP y
+FAILSAFE en la telemetría, con bit 16384 si el observador registra el bloqueo.
+Son persistentes en RAM hasta reiniciar la placa. Ningún comando UART los
+libera. Para recuperar, detener la misión, mantener parada remota, aislar la
+tracción, corregir el fallo y reiniciar bajo supervisión con parada física
+disponible. Verificar en banco dirección, freno y mando antes de rearmar.
+El bloqueo no sobrevive a una pérdida de alimentación. No detecta un valor
+fijo plausible ni sustituye protección física ante fallo de la tarea de
+tracción o de los actuadores. No se añade tráfico UART.
+
+Simulación local con `python3 tools/tests/steering_interlock_regression.py`.
+Validar en banco desconexión, lectura anómala, inmovilización efectiva,
+recuperación aislada, retención ante órdenes nuevas y arranque con sensor ausente.

@@ -12,7 +12,7 @@
 #include <esp_timer.h>
 
 #include "AS5600.h"
-#include "angle_guard.h"
+#include "steering_interlock.h"
 #include "fs_ia6.h"
 #include "h_bridge.h"
 #include "ota_telnet.h"
@@ -786,6 +786,8 @@ void taskPidControl(void* parameter) {
 
     const uint16_t rawAngle = cfg->sensor->getAngle();
     const auto angleState = angleGuard.sample(rawAngle);
+    reportSteeringSample(angleState);
+    const bool steeringTrip = SteeringInterlock::tripped(steeringHealth());
     const float measuredDeg = angleState == AngleGuard::Good ?
         rawAngle * (360.0f / 4096.0f) : -1.0f;
 
@@ -814,7 +816,7 @@ void taskPidControl(void* parameter) {
       cfg->controller->reset();
       publishPidRuntimeSnapshot(runtimeSnapshot);
       reportTiming(false);
-      otaGuard::pulse(otaGuard::Signal::Steering, runtimeSnapshot.sensorValid &&
+      otaGuard::pulse(otaGuard::Signal::Steering, !steeringTrip && runtimeSnapshot.sensorValid &&
                       isfinite(measuredDeg) && !calibration.active && !(limitLeftActive && limitRightActive));
       continue;
     }
@@ -855,7 +857,7 @@ void taskPidControl(void* parameter) {
         (!piSnapshot.driveEnabled ? 2 : 0) | (piSnapshot.estop ? 4 : 0) |
         (piSnapshot.brake ? 8 : 0) | (!piSnapshot.speedCmdCentiMps ? 16 : 0) |
         (limitLeftActive ? 32 : 0) | (limitRightActive ? 64 : 0) |
-        (rcSafetyLockActive ? 1024 : 0);
+        (rcSafetyLockActive ? 1024 : 0) | (steeringTrip ? 16384 : 0);
     bool skipControl = false;
     if (rcSafetyLockActive) {
       cfg->controller->reset();

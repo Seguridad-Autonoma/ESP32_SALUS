@@ -1,6 +1,7 @@
 #include "uart_snapshot_age.h"
 #include "ota_guard.h"
 #include "uart_estop_latch.h"
+#include "steering_interlock.h"
 #include "quad_functions.h"
 
 #include <freertos/FreeRTOS.h>
@@ -674,11 +675,8 @@ void initQuadBrake(const QuadBrakeConfig& config) {
   ledcAttachPin(g_brakeConfig.servoPinB, g_brakeConfig.ledcChannelB);
 
   g_brakeInitialized = true;
-  if (otaGuard::active()) {
-    quadBrakeApplyPercent(100);
-    return;
-  }
-  applyBrakeAngles(g_brakeConfig.releaseAngleServoADeg, g_brakeConfig.releaseAngleServoBDeg);
+  // Never release the brake during initialization before the first drive decision.
+  applyBrakeAngles(g_brakeConfig.brakeAngleServoADeg, g_brakeConfig.brakeAngleServoBDeg);
 }
 
 void quadBrakeUpdate(int rcValue) {
@@ -1157,7 +1155,7 @@ QuadDriveRcDebugSnapshot makeRcDebugSnapshot(int rawThrottle,
 }
 
 int applyThrottleActuation(bool throttleInhibit, int commandValue) {
-  if (throttleInhibit || otaGuard::active()) {
+  if (throttleInhibit || otaGuard::active() || steeringHealth() != SteeringInterlock::Ready) {
     quadThrottleStop();
     return g_lastDuty;
   }
@@ -1252,7 +1250,7 @@ void taskQuadDriveControl(void* parameter) {
   initialRuntime.piEstopActive = false;
   initialRuntime.speedPidFailsafe = false;
   initialRuntime.speedPidOverspeed = false;
-  initialRuntime.appliedBrakePercent = 0;
+  initialRuntime.appliedBrakePercent = 100;
   initialRuntime.speedTargetSignedMps = 0.0f;
   initialRuntime.speedTargetAbsMps = 0.0f;
   initialRuntime.direction = QuadDriveDirection::kForward;
@@ -1321,7 +1319,9 @@ void taskQuadDriveControl(void* parameter) {
     const bool piFresh = readFreshUart(piSnapshot, piAgeTicks, kPiSnapshotFreshTicks,
                                       piCommsGetRxSnapshot, [] { return xTaskGetTickCount(); });
 
-    const bool piEstopActive = uartEstopLatch.update(piFresh, piSnapshot.estop);
+    const bool uartStop = uartEstopLatch.update(piFresh, piSnapshot.estop);
+    const auto steering = steeringHealth();
+    const bool piEstopActive = uartStop || SteeringInterlock::tripped(steering);
 
     bool speedTargetOverrideEnabled = false;
     float speedTargetOverrideMps = 0.0f;
@@ -1784,7 +1784,7 @@ void taskQuadDriveControl(void* parameter) {
       }
     }
 
-    if (!pwmOverrideEnabled && !otaGuard::active()) {
+    if (!pwmOverrideEnabled && !otaGuard::active() && steering == SteeringInterlock::Ready) {
       const bool reverseRequestedByRcSwitch = rcReverseRequested;
       const bool reverseRequestedBySignedTarget =
           (speedControlSource != SpeedControlSource::kNone) && (speedTargetSignedMps < -0.05f);
@@ -1808,7 +1808,19 @@ void taskQuadDriveControl(void* parameter) {
       overspeedBrakePercent = clampPercentFromFloat(speedPidBrakePercent);
     }
 
-    const uint8_t appliedBrakePercent = resolveAppliedBrakePercent(rcSafetyLockActive || stoppingReverse || otaGuard::active(),
+    // Recheck after arbitration, including PWM override, reverse and RC paths.
+    const auto finalSteering = steeringHealth();
+    const bool steeringBlocked = steering != SteeringInterlock::Ready ||
+                                 finalSteering != SteeringInterlock::Ready;
+    const bool steeringBrake = SteeringInterlock::fullBrake(steering) ||
+                               SteeringInterlock::fullBrake(finalSteering);
+    const bool steeringTrip = SteeringInterlock::tripped(finalSteering);
+    if (steeringBlocked) {
+      throttleInhibit = true;
+      commandValue = 0;
+      speedPidReset();
+    }
+    const uint8_t appliedBrakePercent = resolveAppliedBrakePercent(rcSafetyLockActive || stoppingReverse || otaGuard::active() || steeringBrake,
                                                                    piBlocksRc,
                                                                    piEstopActive,
                                                                    piBrakePercent,
@@ -1837,8 +1849,8 @@ void taskQuadDriveControl(void* parameter) {
     const QuadDriveRuntimeSnapshot driveRuntime = makeDriveRuntimeSnapshot(commandFromPwmOverride,
                                                                            speedControlSource,
                                                                            piFresh,
-                                                                           piEstopActive,
-                                                                           speedPidFailsafe,
+                                                                           piEstopActive || steeringTrip,
+                                                                           speedPidFailsafe || steeringTrip,
                                                                            speedPidOverspeed,
                                                                            appliedBrakePercent,
                                                                            speedTargetSignedMps,
@@ -1852,7 +1864,7 @@ void taskQuadDriveControl(void* parameter) {
     if (otaGuard::active()) {
       otaGuard::pulse(otaGuard::Signal::Drive, g_initialized && g_brakeInitialized &&
                       duty == g_config.pwmMinDuty && throttleInhibit && appliedBrakePercent == 100 &&
-                      piFresh && piEstopActive && !piDriveEnabled && piSnapshot.speedCmdCentiMps == 0);
+                      piFresh && uartStop && !steeringTrip && !piDriveEnabled && piSnapshot.speedCmdCentiMps == 0);
     }
 
     bool brakeServoAValid = false;

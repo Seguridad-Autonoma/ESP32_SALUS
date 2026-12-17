@@ -1,4 +1,5 @@
 #include "steering_diagnostics.h"
+#include "steering_interlock.h"
 #include "ota_guard.h"
 #include "ota_telnet.h"
 
@@ -3127,7 +3128,7 @@ void handleTelnetCommand(String line) {
   if (parsed.command == "pid.loss") {
     const auto loss = steeringLastLoss();
     sendTelnet(String("[PID] loss_ms=") + loss.timeMs + " age_ticks=" + loss.ageTicks +
-               " flags=" + loss.flags + " mode=" + int(loss.mode) + " raw=" + loss.raw);
+               " flags=" + loss.flags + " mode=" + int(loss.mode) + " raw=" + loss.raw + " interlock=" + int(steeringHealth()));
     return;
   }
   // Orden fijo de dispatch para preservar compatibilidad de comandos.
