@@ -7,6 +7,10 @@
 #include <cstring>
 
 #include "pid.h"
+#include "steering_observer.h"
+#ifdef ARDUINO_ARCH_ESP32
+#include <esp_system.h>
+#endif
 
 namespace {
 constexpr uint8_t kVersion = 0x10;
@@ -15,7 +19,7 @@ constexpr uint8_t kHalf = 64;
 constexpr uint32_t kReplyPeriodMs = 250;
 
 enum Operation : uint8_t {
-  Status, Arm, Trigger, ReadSample, Disarm, ReadProfile, Trial, Revert, Save, Renew, CaptureProfile, Revision, Timing
+  Status, Arm, Trigger, ReadSample, Disarm, ReadProfile, Trial, Revert, Save, Renew, CaptureProfile, Revision, Timing, ObserveStatus, ObserveSet, ObserveStop
 };
 enum Result : uint8_t { Ok, Invalid, Busy, Unavailable };
 enum Capture : uint8_t { Off, Armed, Capturing, Frozen };
@@ -35,6 +39,8 @@ struct Sample {
 struct Profile { float kp, ki, kd; };
 static_assert(sizeof(Frame) == 12 && sizeof(Sample) == 8);
 portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
+SteeringObserver observer{};
+std::atomic<bool> observing{false};
 Frame response{};
 Frame previousRequest{};
 bool knownRequest = false;
@@ -176,7 +182,7 @@ void steeringDiagnosticRequest(const uint8_t (&wire)[kSteeringWireSize], uint32_
       break;
     case Trial: {
       const auto delta = static_cast<int8_t>(req.payload[1]);
-      if (!initialized || trial || changePending || savePending || saving || loadSavedPending) out[0] = Busy;
+      if (observer.mode || !initialized || trial || changePending || savePending || saving || loadSavedPending) out[0] = Busy;
       else if (req.payload[0] > 1 || delta == 0 || delta < -10 || delta > 10 ||
                req.payload[2] == 0 || req.payload[2] > 60) out[0] = Invalid;
       else {
@@ -199,7 +205,7 @@ void steeringDiagnosticRequest(const uint8_t (&wire)[kSteeringWireSize], uint32_
       else renewal = nowMs;
       break;
     case Save:
-      if (trial || !candidateReady || savePending || saving) out[0] = Unavailable;
+      if (observer.mode || trial || !candidateReady || savePending || saving) out[0] = Unavailable;
       else {
         savePending = true;
         persistenceWork.store(true, std::memory_order_relaxed);
@@ -235,6 +241,35 @@ void steeringDiagnosticRequest(const uint8_t (&wire)[kSteeringWireSize], uint32_
         }
       }
       break;
+    case ObserveStatus:
+    case ObserveSet:
+    case ObserveStop: {
+      observer.expire(nowMs);
+      const auto op = req.operation & 15;
+      const auto* p = req.payload;
+      if (op == ObserveStop) observer.stop(SteeringObserver::Stopped);
+      if (op == ObserveSet) {
+        const uint32_t key = p[0] | (uint32_t(p[1]) << 8) |
+                             (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+        if (!initialized || trial || changePending || saving || savePending || loadSavedPending)
+          out[0] = Busy;
+        else if (!observer.configure(key, p[4] | (p[5] << 8), p[6], nowMs, p[7]))
+          out[0] = Invalid;
+      }
+      observing.store(observer.mode != 0, std::memory_order_relaxed);
+      out[1] = observer.mode;
+      out[2] = observer.reason;
+      if (op == ObserveStatus && p[0] == 1) {
+        put16(out + 3, observer.samples);
+        put16(out + 5, observer.proposals);
+        out[7] = static_cast<uint8_t>(observer.proposed);
+      } else {
+        put16(out + 3, observer.token);
+        put16(out + 5, observer.token >> 16);
+        out[7] = 4;  // distinct patrol lease with sequence rollover
+      }
+      break;
+    }
     default: out[0] = Invalid;
   }
   responsePending = true;
@@ -340,6 +375,11 @@ void steeringDiagnosticSample(const PidRuntimeSnapshot& s, int8_t appliedPwm) {
 }
 
 void steeringDiagnosticLoad(PidController& pid) {
+#ifdef ARDUINO_ARCH_ESP32
+  observer.token = esp_random() | 1u;
+#else
+  observer.token = 1;
+#endif
   Preferences prefs;
   Profile profile;
   if (prefs.begin("steer_pid", true)) {
@@ -394,4 +434,22 @@ void steeringDiagnosticTiming(uint32_t executionUs, bool deadlineMissed) {
     ++timingHistogram[min(executionUs / 100, uint32_t(63))];
   }
   portEXIT_CRITICAL(&lock);
+}
+
+bool steeringObserverPending() { return observing.load(std::memory_order_relaxed); }
+
+int8_t steeringObserve(bool eligible, float angle, float error, int8_t pwm, uint32_t nowMs) {
+  eligible = eligible && angle >= 0 && angle < 360 && error >= -180 && error <= 180;
+  const int16_t centered = eligible ? lroundf((angle - 180) * 100) : 0;
+  const int16_t diff = eligible ? lroundf(error * 100) : 0;
+  int8_t result = 0;
+  portENTER_CRITICAL(&lock);
+  if (observer.mode) {
+    if (eligible) observer.observe(centered, diff, pwm, nowMs);
+    else observer.stop(SteeringObserver::Ineligible);
+    if (observer.actuating()) result = observer.proposed;
+    observing.store(observer.mode != 0, std::memory_order_relaxed);
+  }
+  portEXIT_CRITICAL(&lock);
+  return result;
 }

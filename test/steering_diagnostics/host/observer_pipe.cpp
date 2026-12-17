@@ -1,0 +1,19 @@
+#include <cstdio>
+#include "pid_stub.h"
+#include "steering_diagnostics.h"
+
+// Little-endian host, synthetic clock and UART frames over stdin/stdout only.
+int main() {
+  PidController pid;
+  steeringDiagnosticLoad(pid);
+  uint8_t frame[25];
+  uint32_t now;
+  while (fread(&now, sizeof(now), 1, stdin)) {
+    if (!fread(frame, sizeof(frame), 1, stdin)) return 1;
+    steeringDiagnosticRequest(frame, now);
+    if (!steeringDiagnosticResponse(frame, now)) return 2;
+    if (!fwrite(frame, sizeof(frame), 1, stdout) || fflush(stdout)) return 3;
+    for (unsigned i = 0; i < 8; ++i)
+      steeringObserve(true, 234, 2, 11, now + 30 * (i + 1));
+  }
+}
