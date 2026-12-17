@@ -806,6 +806,7 @@ void taskPidControl(void* parameter) {
     const bool shouldLog = cfg->log && (logInterval == 0 || (nowTicks - lastLog) >= logInterval);
 
     if (calibration.active) {
+      if (steeringObserverPending()) steeringObserve(false, 0, 0, 0, millis());
       if (steeringDiagnosticProfilePending())
         steeringDiagnosticTick(*cfg->controller, false, false, 0.0f, millis());
       if (rcSafetyLockActive) {
@@ -875,6 +876,19 @@ void taskPidControl(void* parameter) {
       if (neutralCommand && fabsf(errorDeg) <= kNeutralHoldErrorDeg) {
         cfg->controller->reset();
         outputPercent = 0.0f;
+      }
+
+      if (steeringObserverPending()) {
+        const bool eligible = steeringFromPi && piFresh && piSnapshot.driveEnabled &&
+                              !piSnapshot.estop && !piSnapshot.brake && piSnapshot.speedCmdCentiMps > 0 &&
+                              !limitLeftActive && !limitRightActive && isfinite(outputPercent);
+        const int8_t boost = steeringObserve(eligible, measuredDeg, errorDeg,
+                                             eligible ? static_cast<int8_t>(outputPercent) : 0,
+                                             millis());
+        if (boost && boost * outputPercent >= 0 &&
+            !(neutralCommand && fabsf(errorDeg) <= kNeutralHoldErrorDeg)) {
+          outputPercent = boost;
+        }
       }
 
       bool blockedByLimit = false;
@@ -957,6 +971,7 @@ void taskPidControl(void* parameter) {
       }
     }
 
+    if (skipControl && steeringObserverPending()) steeringObserve(false, 0, 0, 0, millis());
     runtimeSnapshot.errorDeg = errorDeg;
     runtimeSnapshot.outputPercent = outputPercent;
     steeringDiagnosticSample(runtimeSnapshot, appliedPwm);

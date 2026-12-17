@@ -2,11 +2,10 @@
 #include <array>
 #include <cmath>
 #include "pid.h"
+#include "steering_observer.h"
 #include "steering_diagnostics.h"
 
-PidController::PidController() : kp_(6), ki_(6), kd_(0) {}
-void PidController::setTunings(float kp, float ki, float kd) { kp_ = kp; ki_ = ki; kd_ = kd; }
-void PidController::setTuningsContinuous(float kp, float ki, float kd, float) { setTunings(kp, ki, kd); }
+#include "pid_stub.h"
 
 uint8_t crc(const uint8_t* data) {
   uint8_t result = 0;
@@ -19,8 +18,8 @@ uint8_t crc(const uint8_t* data) {
 }
 
 std::array<uint8_t, 12> exchange(uint8_t op, uint8_t id, uint32_t now,
-                                  uint8_t a = 0, uint8_t b = 0, uint8_t c = 0) {
-  uint8_t raw[12]{static_cast<uint8_t>(0x10 | op), id, 0, a, b, c};
+                                  uint8_t a = 0, uint8_t b = 0, uint8_t c = 0, uint8_t seq = 0, uint8_t mode = 0, uint8_t code = 0) {
+  uint8_t raw[12]{static_cast<uint8_t>(0x10 | op), id, 0, a, b, c, 0, seq, 0, mode, code};
   raw[11] = crc(raw);
   uint8_t wire[25]{0xF1};
   for (unsigned i = 0; i < sizeof(raw); ++i) {
@@ -78,4 +77,83 @@ int main() {
   steeringDiagnosticTiming(250, true);
   auto timing = exchange(12, 12, 6750, 1);
   assert(timing[4] == 2 && timing[6] == 1 && timing[8] == 250 && timing[10] == 2);
+
+  // Observer is separate from both applied PWM and persisted gains.
+  assert(!steeringObserverPending());
+  auto state = exchange(13, 13, 7000);
+  assert(state[4] == 0 && state[6] == 1 && state[10] == 3);
+  assert(exchange(14, 14, 7250, 1, 0, 0, 1, 4)[3] == 1);
+  assert(exchange(14, 15, 7500, 1, 0, 0, 1, 2)[3] == 0);
+  assert(steeringObserverPending());
+  for (int j = 0; j < 5; ++j) steeringObserve(true, 234, 2, 11, 7530 + 30*j);
+  auto stats = exchange(13, 16, 7750, 1);
+  assert(stats[6] == 5 && stats[8] == 2 && stats[10] == 41);
+  assert(exchange(6, 17, 8000, 0, 10, 10)[3] == 2);
+  assert(exchange(14, 18, 8250, 1, 0, 0, 1, 2)[3] == 1);
+  assert(exchange(14, 19, 8500, 1, 0, 0, 2, 3)[4] == 3);
+  assert(exchange(14, 19, 8750, 1, 0, 0, 2, 3)[3] == 0);
+  steeringObserve(true, 234, 2, 11, 10500);
+  assert(!steeringObserverPending());
+  assert(exchange(14, 20, 10750, 1, 0, 0, 3, 2)[3] == 1);
+  assert(exchange(14, 21, 11000, 2, 0, 0, 1, 1)[3] == 0);
+  assert(exchange(15, 22, 11250)[4] == 0);
+  assert(!steeringObserverPending());
+  assert(exchange(14, 23, 11500, 2, 0, 0, 1, 1)[3] == 1);
+  assert(exchange(14, 24, 11750, 3, 0, 0, 1, 1)[3] == 0);
+  steeringObserve(false, 234, 2, 11, 11780);
+  assert(!steeringObserverPending());
+  assert(pid.kp() == 6 && std::fabs(pid.ki() - 6.6f) < 0.001f);
+
+  assert(exchange(14, 25, 12000, 4, 0, 0, 1, 4, 220)[3] == 1);
+  assert(exchange(14, 26, 12250, 4, 0, 0, 1, 4, 128)[4] == 4);
+  for (int i = 0; i < 3; ++i)
+    assert(steeringObserve(true, 234, 1.1, 11, 12260 + i * 30) == 0);
+  assert(steeringObserve(true, 234, 1.1, 11, 12350) == 41);
+  assert(steeringObserve(true, 234, 1.1, 11, 12380) == 41);
+  assert(exchange(14, 26, 12500, 4, 0, 0, 1, 4, 128)[4] == 4);
+  assert(steeringObserve(true, 234, 1.1, 11, 12650) == 0);
+  assert(!steeringObserverPending());
+  assert(exchange(14, 27, 12750, 4, 0, 0, 2, 4, 128)[3] == 1);
+  assert(exchange(14, 28, 13000, 5, 0, 0, 1, 4, 219)[4] == 4);
+  for (int i = 0; i < 5; ++i)
+    assert(steeringObserve(true, 234, -1.2, -11, 13010 + i * 30) == 0);
+  assert(steeringObserve(true, 234, -2, 11, 13160) == 0);
+  assert(steeringObserve(true, 234, -2, -11, 13190) == -40);
+  assert(exchange(15, 29, 13250)[4] == 0);
+  assert(steeringObserve(true, 234, -2, -11, 13280) == 0);
+  assert(!steeringObserverPending());
+  assert(pid.kp() == 6 && std::fabs(pid.ki() - 6.6f) < 0.001f);
+
+  SteeringObserver lease;
+  lease.token = 41;
+  assert(!lease.configure(41, 1, 4, 0, 255));
+  assert(lease.configure(41, 1, 4, 10, 128));
+  for (int i = 1; i <= 4; ++i) lease.observe(300, 200, 10, 10 + i*30);
+  assert(lease.proposed == 41);
+  assert(lease.configure(41, 2, 4, 290, 255));
+  for (int i = 1; i <= 8; ++i) {
+    lease.observe(300, 200, 10, 290 + i*30);
+    assert(lease.proposed == 0);
+  }
+  assert(lease.configure(41, 3, 4, 570, 128));
+  assert(lease.started == 10);
+  for (int i = 1; i <= 4; ++i) lease.observe(300, 200, 10, 570 + i*30);
+  assert(lease.proposed == 41);
+  assert(lease.configure(41, 4, 4, 850, 255));
+  assert(!lease.configure(41, 5, 4, 1250, 128));
+  assert(!lease.mode);
+  assert(lease.configure(42, 1, 4, 1300, 128));
+  assert(lease.configure(42, 2, 4, 1580, 255));
+  lease.stop(SteeringObserver::Stopped);
+  assert(!lease.configure(42, 3, 4, 1860, 128));
+
+  SteeringObserver o;
+  o.token = 42;
+  const uint32_t t = UINT32_MAX - 200;
+  assert(o.configure(42, 1, 2, t));
+  for (uint16_t j = 1; j < 60; ++j)
+    assert(o.configure(42, j + 1, 2, t + j*1000u));
+  o.expire(t + 60000u);
+  assert(o.mode == 0 && o.reason == SteeringObserver::Timeout);
+  assert(!o.configure(42, 1, 2, 0));
 }

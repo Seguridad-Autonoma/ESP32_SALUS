@@ -23,3 +23,7 @@ void steeringDiagnosticLoad(PidController& pid);
 void steeringDiagnosticPersist(bool parked);
 
 void steeringDiagnosticTiming(uint32_t executionUs, bool deadlineMissed);
+
+// Returns a signed override only for a valid active lease. Zero preserves the PI.
+bool steeringObserverPending();
+int8_t steeringObserve(bool eligible, float angle, float error, int8_t pwm, uint32_t nowMs);
