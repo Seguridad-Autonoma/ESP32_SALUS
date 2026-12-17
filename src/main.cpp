@@ -1,3 +1,4 @@
+#include "ota_guard.h"
 #include "steering_diagnostics.h"
 #include <Arduino.h>
 #include "ota_telnet.h"
@@ -278,6 +279,7 @@ static TaskHandle_t g_taskPiTxHandle = nullptr;
 static TaskHandle_t g_taskHazardHandle = nullptr;
 
 void setup() {
+  otaGuard::begin();
   InicializaWiFi();
   InicializaTelnet();
   InicializaOTA();
@@ -373,6 +375,11 @@ void setup() {
 }
 
 void loop() {
+  if (otaGuard::active()) {
+    otaGuard::poll();
+    vTaskDelay(pdMS_TO_TICKS(50));
+    return;
+  }
   if (steeringDiagnosticPersistencePending()) {
     PiCommsRxSnapshot command{};
     HallSpeedSnapshot hall{};

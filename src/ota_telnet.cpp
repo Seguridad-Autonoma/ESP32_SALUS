@@ -1,3 +1,4 @@
+#include "ota_guard.h"
 #include "ota_telnet.h"
 
 #include <WiFi.h>
@@ -3111,6 +3112,10 @@ void handleTelnetCommand(String line) {
     return;
   }
 
+  if (parsed.command == "ota.status" || otaGuard::active()) {
+    sendTelnet(String("[OTA] ") + otaGuard::status());
+    return;
+  }
   // Orden fijo de dispatch para preservar compatibilidad de comandos.
   if (handleSessionCommand(parsed.command, parsed.args) || handleSteerCommand(parsed.command, parsed.args) ||
       handlePidCommand(parsed.command, parsed.args) ||
@@ -3291,7 +3296,13 @@ void taskOtaTelnet(void* parameter) {
       cycleUs = static_cast<uint32_t>(iterationStartUs - lastIterationStartUs);
     }
     lastIterationStartUs = iterationStartUs;
-    ArduinoOTA.handle();
+    if (otaGuard::active()) {
+      const bool ap = g_rescueApActive && isValidIp(WiFi.softAPIP());
+      const bool sta = WiFi.status() == WL_CONNECTED && isValidIp(WiFi.localIP());
+      otaGuard::pulse(otaGuard::Signal::Network, ap || sta);
+    } else {
+      ArduinoOTA.handle();
+    }
     handleTelnetClient();
     processTelnetInput();
     drainTelnetLogQueue(kTelnetDrainMaxMessagesPerCycle);

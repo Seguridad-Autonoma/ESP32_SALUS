@@ -1,3 +1,4 @@
+#include "ota_guard.h"
 #include "steering_diagnostics.h"
 #include "pid.h"
 
@@ -638,10 +639,10 @@ void taskPidControl(void* parameter) {
 
   if (cfg->autoInitBridge) {
     init_h_bridge();
-    enable_bridge_h();
+    if (!otaGuard::active()) enable_bridge_h();
   }
 
-  bool bridgeEnabled = cfg->autoInitBridge;
+  bool bridgeEnabled = cfg->autoInitBridge && !otaGuard::active();
   uint32_t lastMicros = micros();
   bool leftLimitLatched = false;
   bool rightLimitLatched = false;
@@ -703,7 +704,7 @@ void taskPidControl(void* parameter) {
       }
     }
 
-    if (!calibration.active && steeringCalibrationConsumeRequest()) {
+    if (!otaGuard::active() && !calibration.active && steeringCalibrationConsumeRequest()) {
       startCalibrationSession(calibration, nowTicks, cfg->controller, bridgeEnabled);
     }
 
@@ -804,6 +805,15 @@ void taskPidControl(void* parameter) {
     runtimeSnapshot.outputPercent = 0.0f;
 
     const bool shouldLog = cfg->log && (logInterval == 0 || (nowTicks - lastLog) >= logInterval);
+
+    if (otaGuard::active()) {
+      bridge_stop();
+      cfg->controller->reset();
+      publishPidRuntimeSnapshot(runtimeSnapshot);
+      otaGuard::pulse(otaGuard::Signal::Steering, runtimeSnapshot.sensorValid &&
+                      isfinite(measuredDeg) && !calibration.active && !(limitLeftActive && limitRightActive));
+      continue;
+    }
 
     if (calibration.active) {
       if (steeringObserverPending()) steeringObserve(false, 0, 0, 0, millis());

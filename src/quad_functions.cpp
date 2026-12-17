@@ -1,3 +1,4 @@
+#include "ota_guard.h"
 #include "uart_estop_latch.h"
 #include "quad_functions.h"
 
@@ -672,6 +673,10 @@ void initQuadBrake(const QuadBrakeConfig& config) {
   ledcAttachPin(g_brakeConfig.servoPinB, g_brakeConfig.ledcChannelB);
 
   g_brakeInitialized = true;
+  if (otaGuard::active()) {
+    quadBrakeApplyPercent(100);
+    return;
+  }
   applyBrakeAngles(g_brakeConfig.releaseAngleServoADeg, g_brakeConfig.releaseAngleServoBDeg);
 }
 
@@ -1784,7 +1789,7 @@ void taskQuadDriveControl(void* parameter) {
       }
     }
 
-    if (!pwmOverrideEnabled) {
+    if (!pwmOverrideEnabled && !otaGuard::active()) {
       const bool reverseRequestedByRcSwitch = rcReverseRequested;
       const bool reverseRequestedBySignedTarget =
           (speedControlSource != SpeedControlSource::kNone) && (speedTargetSignedMps < -0.05f);
@@ -1808,7 +1813,7 @@ void taskQuadDriveControl(void* parameter) {
       overspeedBrakePercent = clampPercentFromFloat(speedPidBrakePercent);
     }
 
-    const uint8_t appliedBrakePercent = resolveAppliedBrakePercent(rcSafetyLockActive || stoppingReverse,
+    const uint8_t appliedBrakePercent = resolveAppliedBrakePercent(rcSafetyLockActive || stoppingReverse || otaGuard::active(),
                                                                    piBlocksRc,
                                                                    piEstopActive,
                                                                    piBrakePercent,
@@ -1849,6 +1854,11 @@ void taskQuadDriveControl(void* parameter) {
     setDriveRuntimeSnapshot(driveRuntime);
 
     const int duty = applyThrottleActuation(throttleInhibit, commandValue);
+    if (otaGuard::active()) {
+      otaGuard::pulse(otaGuard::Signal::Drive, g_initialized && g_brakeInitialized &&
+                      duty == g_config.pwmMinDuty && throttleInhibit && appliedBrakePercent == 100 &&
+                      piFresh && piEstopActive && !piDriveEnabled && piSnapshot.speedCmdCentiMps == 0);
+    }
 
     bool brakeServoAValid = false;
     bool brakeServoBValid = false;

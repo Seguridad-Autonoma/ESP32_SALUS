@@ -58,6 +58,8 @@ validación de la contraseña OTA, la escritura y el reinicio en hardware.
 
 ### Flasheo real, solo durante mantenimiento autorizado
 
+Leer primero la sección de recuperación al final. Mantener parada remota UART activa,
+tracción deshabilitada y velocidad solicitada cero durante el nuevo arranque.
 Inmovilizar el robot, aislar la tracción, tener el E-stop accesible y asegurar
 alimentación estable y recuperación por cable. El callback OTA no inhibe los
 actuadores. Actualizar la referencia con `git fetch origin main` y revisar
@@ -485,21 +487,73 @@ dos slots de 0x140000 bytes y otadata. El binario OTA de aplicación no sustituy
 la tabla ni el bootloader instalado. Comprobar en banco que ambos sean compatibles.
 Conservar el binario anterior validado, su hash y acceso físico por cable.
 
-El SDK local activa CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE. En esp32-hal-misc.c
-verifyRollbackLater() devuelve false y verifyOta() true. Arduino confirma la
-imagen pendiente antes de setup(). Un fallo de UART, control o Wi-Fi posterior
-puede dejarla confirmada y sin acceso remoto. No asumir recuperación automática.
-El retorno al PI por UART cambia el modo de trabajo de la aplicación en marcha.
+### Qué se ejecuta durante el primer arranque OTA
 
-Para una futura prueba en banco con tracción aislada, verificar primero el
-bootloader y la imagen anterior arrancable. Diferir la confirmación con
-verifyRollbackLater, sólo en PENDING_VERIFY. Comprobar tareas, salidas inhibidas,
-UART bidireccional de mantenimiento y acceso OTA dentro de un plazo acotado.
-Confirmar con esp_ota_mark_app_valid_cancel_rollback sólo al pasar las pruebas.
-Ante fallo solicitar esp_ota_mark_app_invalid_rollback_and_reboot y prever
-watchdog independiente para un bloqueo. Ensayar arranque correcto, reinicio
-antes de confirmar, fallo inducido y ausencia de imagen previa. Verificar
-revisión y estado tras cada reinicio. No activar este diseño sin esas pruebas.
+El SDK local habilita CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE. El hook C
+verifyRollbackLater aplaza la confirmación automática de Arduino. El supervisor
+de src/ota_guard.cpp actúa en PENDING_VERIFY. Un arranque normal ya validado,
+sin registro OTA, de fábrica o UNDEFINED no inicia una prueba. Una imagen
+NEW que siga en NEW al entrar a la aplicación es sospechosa y queda inhibida.
+Por eso es imprescindible comprobar el bootloader antes de confiar en el mecanismo.
+
+- Sólo se acepta una prueba con alternativa arrancable según ESP-IDF. Sin ella
+  se mantiene la inhibición y se requiere intervención. No reiniciar a ciegas.
+- Mientras se evalúa se pide freno completo desde la inicialización, acelerador
+  mínimo y puente de dirección deshabilitado. Se bloquean la configuración de
+  dirección UART, nuevas cargas OTA y comandos Telnet salvo consulta de estado.
+  El comando Telnet ota.status devuelve pending, validated, normal o hold con motivo.
+- Mantener la Jetson transmitiendo estop activo, drive apagado y velocidad cero.
+  El botón físico por sí solo no garantiza esas tramas. Durante 5 s continuos
+  se exigen UART fresca (120 ms), envío local de telemetría, Hall válido en
+  reposo (<0,025 m/s), orden de freno 100 %, lectura de dirección y red AP o
+  STA con IP. Límite entre pulsos de las tareas de 250 ms. Esto no prueba
+  la posición física de los servos ni la recepción remota o autenticación OTA.
+- Al confirmar se levanta la inhibición de prueba. Mantener la parada remota
+  hasta validar en banco. Si falla la confirmación o pasan 60 s desde begin,
+  se solicita reversión y reinicio. Si la API devuelve error se mantiene hold.
+  Un esp_timer a 75 s reinicia si loopTask deja de progresar mientras está
+  pendiente. Depende de que la tarea del temporizador siga operativa. No es
+  un watchdog físico ni protege un bloqueo anterior a begin. Al reiniciar
+  pendiente, el bootloader compatible descarta la imagen en prueba.
+- Esta política sólo protege el arranque de firmware que la implemente.
+  No corrige fallos posteriores a la confirmación. La aplicación anterior
+  puede carecer de estas protecciones. Nunca depender del software para
+  inmovilizar durante un reinicio o durante la carga.
+
+### Comprobar una placa sin escribir flash
+
+La Jetson usa CP2102 en /dev/ttyUSB1 como /dev/salus_drive en el contenedor
+observado. Revalidar identidad USB y cableado UART0, IO0 y EN. La presencia
+del CP2102 no demuestra que funcionen las líneas de autoarranque. El firmware
+anterior revisado no expone el hash del bootloader por UART/Telnet y AUTH de
+ArduinoOTA sólo demuestra un desafío. No abrir ese puerto con el servicio activo.
+
+En una ventana autorizada con aislamiento físico, operador presente, parada de
+emergencia y recuperación local disponible, detener al consumidor UART y usar
+únicamente lectura de flash del cargador ROM. Requiere entrar en modo descarga
+y reiniciar, incluso si no se escribe. Con esptool 4.11 obtener dos extractos
+con read_flash, uno en 0x1000 de 17536 bytes y otro en 0x8000 de 3072 bytes.
+No extraer NVS ni evadir protecciones. Si la lectura está restringida, queda
+sin verificar. Tras volver a arranque normal comprobar telemetría y estado
+antes de rehabilitar cualquier movimiento.
+
+    python3 tools/check_ota_layout.py bootloader_leido.bin particiones_leidas.bin
+
+MATCH identifica exactamente ambos binarios de referencia de Arduino 2.0.17
+DIO 40 MHz 4 MB. UNKNOWN indica que se necesita análisis, incluso si sólo
+cambió la cabecera. La referencia bootloader_dio_40m.elf reproduce el binario
+local mediante elf2image. Su función bootloader_utility_get_selected_boot_partition
+incluye las transiciones NEW a PENDING_VERIFY y PENDING_VERIFY a ABORTED.
+Comparar archivos compilados localmente no identifica la placa.
+
+### Evidencia y pruebas pendientes
+
+Ejecutar bash tools/tests/ota_guard_regression.sh para probar el supervisor
+real en host con IDF, temporizador, UART y sensores simulados. En banco,
+probar con una segunda placa y una imagen previa conocida. Comprobar arranque
+sano, pérdida de UART, reinicio durante prueba y vuelta efectiva al SHA anterior.
+Medir tiempos, comprobar freno, centro, límites, parada remota y física, RC y
+recuperación de comunicaciones. No realizar un ensayo destructivo en el Rover.
 Referencia https://docs.espressif.com/projects/esp-idf/en/v4.4.8/esp32/api-reference/system/ota.html
 
 La parada UART integrada en ad03e5a conserva la orden aceptada al perder datos,
