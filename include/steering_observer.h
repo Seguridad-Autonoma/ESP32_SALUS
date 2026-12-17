@@ -1,12 +1,14 @@
 #pragma once
 #include <stdint.h>
 
-// Profiles 1-3 are passive. Profile 4 is a short, RAM-only active lease.
+// Profiles 1-3 are passive. Profile 4 is a trial, 5 is a renewable patrol. RAM only.
 struct SteeringObserver {
   enum Reason : uint8_t { Boot, Listening, Stopped, Timeout, Ineligible };
   uint32_t token = 0, started = 0, renewed = 0;
   uint16_t sequence = 0, samples = 0, proposals = 0;
   static constexpr uint8_t Active = 4;
+  static constexpr uint8_t Patrol = 5;
+  bool actuating() const { return mode == Active || mode == Patrol; }
   // Suspend pulses without dropping the lease, refreshing its absolute
   // deadline or changing the token. Resume requires a valid renewal.
   static constexpr uint8_t Pause = 255;
@@ -23,18 +25,20 @@ struct SteeringObserver {
     reason = why;
   }
   void expire(uint32_t now) {
-    if (mode && (now - renewed >= (mode == Active ? 400u : 2000u) || now - started >= 60000u))
+    if (mode && (now - renewed >= (actuating() ? 400u : 2000u) ||
+                 (mode != Patrol && now - started >= 60000u)))
       stop(Timeout);
   }
   bool configure(uint32_t key, uint16_t seq, uint8_t profile, uint32_t now, uint8_t code = 0) {
     expire(now);
-    if (!key || key != token || profile < 1 || profile > Active) return false;
-    const bool pause = profile == Active && code == Pause;
-    if (pause && mode != Active) return false;
-    if (!pause && (profile == Active ? (code < 128 || code > 219) : code != 0)) return false;
-    if (mode && (mode == Active) != (profile == Active)) return false;
+    if (!key || key != token || profile < 1 || profile > Patrol) return false;
+    const bool drive = profile == Active || profile == Patrol;
+    const bool pause = drive && code == Pause;
+    if (pause && mode != profile) return false;
+    if (!pause && (drive ? (code < 128 || code > 219) : code != 0)) return false;
+    if (mode && mode != profile && (actuating() || drive)) return false;
     if (mode) {
-      if (seq <= sequence) return false;
+      if (seq <= sequence || (mode == Patrol && seq != sequence + 1u)) return false;
     } else {
       if (seq != 1) return false;
       started = now;
@@ -46,9 +50,14 @@ struct SteeringObserver {
       extension = proposed = 0;
       stable = cooldown = 0;
     }
-    adjustment = pause ? Pause : (profile == Active ? code - 128 : 0);
+    adjustment = pause ? Pause : (drive ? code - 128 : 0);
     mode = profile;
     sequence = seq;
+    if (profile == Patrol && seq == UINT16_MAX) {
+      // Rotate the token before reusing sequence 1. Never accept token zero.
+      if (++token == 0) ++token;
+      sequence = 0;
+    }
     renewed = now;
     return true;
   }
@@ -60,10 +69,10 @@ struct SteeringObserver {
     if (!samples || delta < -9 || delta > 9) stable = 0;
     else if (stable < 3) ++stable;
     lastAngle = angle;
-    ++samples;
+    if (samples != UINT16_MAX) ++samples;
     proposed = 0;
     if (cooldown) --cooldown;
-    const bool active = mode == Active;
+    const bool active = actuating();
     const int threshold = active ? (adjustment > 41 ? 100 + adjustment - 41 : 100)
                                  : (mode == 3 ? 150 : 100);
     const int amplitude = mode == 3 || (active && adjustment >= 66) ? 40 : 41;
@@ -80,6 +89,6 @@ struct SteeringObserver {
     extension = mode == 2 && cooldown == 5 ? proposed : 0;
     if (active && cooldown == 5 && adjustment < 41 && proposed)
       extension = (error > 0 ? 1 : -1) * (41 - adjustment);
-    if (proposed) ++proposals;
+    if (proposed && proposals != UINT16_MAX) ++proposals;
   }
 };

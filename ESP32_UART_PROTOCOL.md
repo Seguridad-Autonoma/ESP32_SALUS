@@ -193,19 +193,19 @@ dos segundos sin latido o vencer su plazo. El guardado usa un registro NVS
 separado y deja intacta la calibración física. Sin perfil guardado rigen las
 ganancias de arranque habituales.
 
-### Prototipo de fricción reversible v3 · rama agent/steering-reversible
+### Fricción reversible v4 · rama agent/steering-reversible
 
-Solo para desarrollo. Los modos 1 a 3 son pasivos. El modo 4 permite pulsos temporales sin cambiar ganancias ni NVS. Arranque inactivo. El cliente de desarrollo está en salus_robot, rama agent/steering-observer-uart. Ver docs/runbooks/steering-maintenance.md. En el diagnóstico v1 se aprovechan los tres códigos libres conservando longitud, CRC y cadencia. Requiere comprobar versión compatible en ambos extremos antes de usar. Los campos multibyte son LE.
+Solo para desarrollo. Los modos 1 a 3 son pasivos. Los modos 4 y 5 permiten pulsos con autorización renovable sin cambiar ganancias ni NVS. Arranque inactivo. El cliente de desarrollo está en salus_robot, rama agent/steering-observer-uart. Ver docs/runbooks/steering-maintenance.md. En el diagnóstico v1 se aprovechan los tres códigos libres conservando longitud, CRC y cadencia. Requiere comprobar versión compatible en ambos extremos antes de usar. Los campos multibyte son LE.
 
 | Opcode | Datos de solicitud, offsets desde 0 |
 |---|---|
 | 13 | Byte 0 en 0 para estado o 1 para contadores |
-| 14 | Token uint32, secuencia uint16, modo uint8, código uint8 (0 en pasivo). Iniciar con secuencia 1, renovar con valor estrictamente mayor. Modos 1 simple, 2 doble, 3 suave y 4 activo. |
+| 14 | Token uint32, secuencia uint16, modo uint8, código uint8 (0 en pasivo). Iniciar con secuencia 1, renovar con valor estrictamente mayor. Modos 1 simple, 2 doble, 3 suave, 4 ensayo activo, 5 patrulla. |
 | 15 | Detener el observador e invalidar token. No revierte ensayos de ganancias, que conservan su opcode 7. |
 
-Respuesta de ocho bytes. Resultado v1, modo (0 inactivo), razón (0 arranque, 1 observando, 2 detenido, 3 expirado, 4 inelegible), token uint32 y versión de extensión 3. En consulta de contadores los cinco últimos bytes contienen muestras uint16, ciclos con propuesta uint16 y última propuesta int8. El token identifica la sesión y no autentica al emisor. Usar tickets nuevos para consultar el estado efectivo. Los duplicados inmediatos devuelven el acuse anterior sin extender la sesión. Serializar solicitudes porque v1 tiene una única respuesta pendiente. Confirmar la desactivación mediante una consulta nueva.
+Respuesta de ocho bytes. Resultado v1, modo (0 inactivo), razón (0 arranque, 1 observando, 2 detenido, 3 expirado, 4 inelegible), token uint32 y versión de extensión 4. En consulta de contadores los cinco últimos bytes contienen muestras uint16, ciclos con propuesta uint16 y última propuesta int8. El token identifica la sesión y no autentica al emisor. Usar tickets nuevos para consultar el estado efectivo. Los duplicados inmediatos devuelven el acuse anterior sin extender la sesión. Serializar solicitudes porque v1 tiene una única respuesta pendiente. Confirmar la desactivación mediante una consulta nueva.
 
-El estado reside en RAM. Vence tras 2 s pasivo o 400 ms activo sin renovación, o 60 s desde el inicio. Una pérdida de elegibilidad, calibración, sensor inválido o límite desactiva la observación. No se combina con cambios de ganancia temporales ni guardado. El estado inactivo no modifica el PI existente. Una sesión de observación no demuestra recuperación de firmware.
+El estado reside en RAM. Vence tras 2 s pasivo o 400 ms activo sin renovación, o 60 s desde el inicio en modos 1 a 4. Una pérdida de elegibilidad, calibración, sensor inválido o límite desactiva la observación. No se combina con cambios de ganancia temporales ni guardado. El estado inactivo no modifica el PI existente. Una sesión de observación no demuestra recuperación de firmware.
 
 Se reutilizan el ángulo y el PWM ya calculados. La estimación de reposo de tres diferencias consecutivas de hasta 0,09° reemplaza provisionalmente la velocidad conocida de la simulación. Puede confundir movimiento lento y ruido. El modo 4 usa la transición cuantizada calculada en la Jetson. Validar el detector y la cadencia en banco. No emitir comandos ni inferir mejora física de una reproducción de muestras históricas.
 
@@ -224,7 +224,7 @@ El CSV de entrada es muestras.csv con cabecera y columnas tiempo relativo, objet
 
 ### Detalles de actuación temporal
 
-La operación 14 admite en modo 4 los códigos 128 a 219 y pausa 255. No permite
+La operación 14 admite en modos 4 y 5 los códigos 128 a 219 y pausa 255. No permite
 pasar de pasivo a activo dentro de una sesión. La Jetson elige el código
 por curvatura. Restar 128 para obtener el ajuste entero A. El primer pulso
 usa 41 % si A < 66 y 40 % en otro caso. Umbral en centésimas de grado
@@ -243,10 +243,10 @@ la compensación. Los parámetros guardados previamente no se borran.
 
 ### Pausa y recuperación de plan en v3
 
-El código 255 de operación 14 solo se permite durante una sesión de modo 4
+El código 255 de operación 14 solo se permite durante una sesión de modo 4 o 5
 vigente. Anula propuesta, extensión y detector de reposo. El PI sigue trabajando
 con sus ganancias de base. El token, el contador de secuencia y el plazo de
-60 s se mantienen. El estado sigue indicando modo 4 durante la pausa.
+60 s se mantienen. La pausa conserva el modo de la sesión.
 Para reanudar, el cliente exige dos planes nuevos válidos posteriores al corte
 y envía un ajuste normal con secuencia creciente. En pausa también se requieren
 renovaciones antes de 400 ms. Si vence, se pierde elegibilidad o se recibe
@@ -257,3 +257,21 @@ La activación requiere el cliente y el controlador compatibles en salus_robot.
 No hay escrituras automáticas de ganancias ni perfil al arranque. Las ganancias
 de base pueden proceder de NVS. El ensayo físico y el presupuesto de tiempo
 siguen pendientes de validación. No usar una imagen con revisión sin verificar.
+
+### Patrulla explícita en v4
+
+La operación 14 en modo 5 inicia una patrulla sin plazo absoluto. Requiere
+token actual, secuencia 1 y ajuste válido de 128 a 219. El código 255 solo
+pausa una sesión vigente. Una renovación exige la secuencia inmediatamente
+siguiente. Al aceptar 65535 se cambia el token en la respuesta, sumando uno
+módulo 2^32 y saltando el cero. La siguiente secuencia es 1 con el token
+nuevo, sin interrupción. Muestras y propuestas se saturan en 65535.
+No se puede convertir un ensayo en patrulla ni cambiar de perfil activo
+sin detener la sesión. Ensayos de ganancias y guardado quedan excluidos.
+
+Sin renovación válida durante 400 ms el siguiente ciclo o consulta cancela
+la sesión, incluso en pausa. Un duplicado no renueva. Se mantiene el PI
+de base en todo momento. La operación 15 invalida el token y una lectura
+13 con ticket nuevo debe indicar modo 0. Freno, pérdida de avance, sensor
+inválido, límites, pérdida de elegibilidad o reinicio no rearman la sesión.
+El receptor no autentica al emisor. Mantener el canal restringido.

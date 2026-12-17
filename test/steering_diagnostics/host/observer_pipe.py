@@ -58,5 +58,29 @@ with subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PI
     client.request(14, struct.pack("<IHBB", token, 1, 1, 0))
     client.wait(2.05)
     assert observer.state(client.request)["reason"] == 3
+    # The real firmware handles these frames on the host. No rearm at 60 s.
+    start = client.now
+    client.active_code = lambda: 255 if 61 <= client.now - start < 62 else 128
+
+    def supervised(*, start=False):
+        if client.now - began >= 130:
+            raise RuntimeError("simulated end of patrol")
+
+    began = client.now
+    client.check_autonomous = supervised
+    try:
+        observer.observe(client, "patrulla", None, lambda: client.now)
+    except RuntimeError as exc:
+        assert str(exc) == "simulated end of patrol"
+    else:
+        raise AssertionError("premature exit")
+    final = observer.state(client.request)
+    assert final["mode"] == 0 and final["reason"] == 2
+    print("130 s patrol, pause beyond 60 s and UART stop OK", final)
+    client.request(14, struct.pack("<IHBB", final["token"], 1, 5, 128))
+    client.wait(.15)  # plus 260 ms simulated wire interval
+    expired = observer.state(client.request)
+    assert expired["mode"] == 0 and expired["reason"] == 3
+    print("patrol expiry confirmed after 410 ms without renewal")
     fw.stdin.close()
     assert fw.wait() == 0

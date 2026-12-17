@@ -81,7 +81,7 @@ int main() {
   // Observer is separate from both applied PWM and persisted gains.
   assert(!steeringObserverPending());
   auto state = exchange(13, 13, 7000);
-  assert(state[4] == 0 && state[6] == 1 && state[10] == 3);
+  assert(state[4] == 0 && state[6] == 1 && state[10] == 4);
   assert(exchange(14, 14, 7250, 1, 0, 0, 1, 4)[3] == 1);
   assert(exchange(14, 15, 7500, 1, 0, 0, 1, 2)[3] == 0);
   assert(steeringObserverPending());
@@ -156,4 +156,36 @@ int main() {
   o.expire(t + 60000u);
   assert(o.mode == 0 && o.reason == SteeringObserver::Timeout);
   assert(!o.configure(42, 1, 2, 0));
+
+  SteeringObserver patrol;
+  patrol.token = UINT32_MAX;
+  assert(!patrol.configure(patrol.token, 1, 5, t, 255));
+  assert(patrol.configure(patrol.token, 1, 5, t, 128));
+  assert(!patrol.configure(patrol.token, 2, 4, t, 128));
+  assert(!patrol.configure(patrol.token, 3, 5, t, 128));
+  for (uint32_t i = 2; i <= 70000; ++i) {
+    uint32_t ms = t + (i - 1) * 280u;
+    assert(patrol.configure(patrol.token, patrol.sequence + 1, 5, ms, 128));
+    patrol.observe(0, 200, 8, ms);
+    if (i == UINT16_MAX) {
+      assert(patrol.token == 1 && patrol.sequence == 0);
+      assert(!patrol.configure(UINT32_MAX, 1, 5, ms, 128));
+    }
+  }
+  assert(patrol.samples == UINT16_MAX && patrol.actuating());
+  uint32_t lastRenewal = patrol.renewed;
+  assert(!patrol.configure(1, patrol.sequence, 5, lastRenewal + 399, 128));
+  patrol.expire(lastRenewal + 399);
+  assert(patrol.mode == 5);
+  patrol.expire(lastRenewal + 400);
+  assert(!patrol.mode && !patrol.proposed && patrol.reason == SteeringObserver::Timeout);
+  assert(!patrol.configure(1, 1, 5, lastRenewal + 401, 128));
+  SteeringObserver test;
+  test.token = 2;
+  assert(test.configure(2, 1, 4, 0, 128));
+  assert(!test.configure(2, 2, 5, 10, 128));
+  for (uint16_t i = 2; i <= 200; ++i)
+    assert(test.configure(2, i, 4, (i - 1)*300u, 128));
+  test.expire(60000);
+  assert(!test.mode);
 }

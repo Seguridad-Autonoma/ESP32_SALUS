@@ -266,7 +266,7 @@ void steeringDiagnosticRequest(const uint8_t (&wire)[kSteeringWireSize], uint32_
       } else {
         put16(out + 3, observer.token);
         put16(out + 5, observer.token >> 16);
-        out[7] = 3;  // active lease with in-session pause
+        out[7] = 4;  // distinct patrol lease with sequence rollover
       }
       break;
     }
@@ -447,7 +447,7 @@ int8_t steeringObserve(bool eligible, float angle, float error, int8_t pwm, uint
   if (observer.mode) {
     if (eligible) observer.observe(centered, diff, pwm, nowMs);
     else observer.stop(SteeringObserver::Ineligible);
-    if (observer.mode == SteeringObserver::Active) result = observer.proposed;
+    if (observer.actuating()) result = observer.proposed;
     observing.store(observer.mode != 0, std::memory_order_relaxed);
   }
   portEXIT_CRITICAL(&lock);
