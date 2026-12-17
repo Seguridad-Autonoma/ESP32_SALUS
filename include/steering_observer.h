@@ -18,7 +18,24 @@ struct SteeringObserver {
   int16_t lastAngle = 0;
   int8_t extension = 0, proposed = 0;
 
+  bool faultSeen = false, sensorHold = false, sensorReady = false;
+
+  void sensorFault(uint32_t now) {
+    expire(now);
+    if (!mode) return;
+    if (mode != Patrol || faultSeen) {
+      stop(Ineligible);
+      return;
+    }
+    faultSeen = sensorHold = true;
+    sensorReady = false;
+    lastAngle = INT16_MAX;  // discard pre-fault rest history
+    extension = proposed = 0;
+    stable = cooldown = 0;
+  }
+
   void stop(Reason why) {
+    sensorHold = sensorReady = faultSeen = false;
     if (++token == 0) ++token;
     mode = stable = cooldown = adjustment = 0;
     extension = proposed = 0;
@@ -58,11 +75,16 @@ struct SteeringObserver {
       if (++token == 0) ++token;
       sequence = 0;
     }
+    if (sensorHold && sensorReady && !pause) sensorHold = false;
     renewed = now;
     return true;
   }
   void observe(int16_t angle, int16_t error, int8_t pwm, uint32_t now) {
     expire(now);
+    if (sensorHold) {
+      sensorReady = true;  // PID guard has validated three consecutive samples.
+      return;
+    }
     if (!mode || adjustment == Pause) return;
     const int delta = angle - lastAngle;
     // Proxy for rest on a quantized AS5600. Validate against bench traces.

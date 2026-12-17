@@ -1,5 +1,6 @@
 #include "uart_snapshot_age.h"
 #include <cassert>
+#include "angle_guard.h"
 #include <array>
 #include <cmath>
 #include "pid.h"
@@ -208,4 +209,62 @@ int main() {
     assert(test.configure(2, i, 4, (i - 1)*300u, 128));
   test.expire(60000);
   assert(!test.mode);
+
+  struct Bus {
+    int count = 2, index = 0;
+    void beginTransmission(int a) { assert(a == 0x36); }
+    int write(int reg) { assert(reg == 0x0e); return 1; }
+    int endTransmission(bool stop) { assert(!stop); return 0; }
+    int requestFrom(int a, int n) { assert(a == 0x36 && n == 2); return count; }
+    int read() { return index++ ? 0 : 8; }
+  } bus;
+  assert(readAngleWord(bus, 0x36, 14) == 2048 && bus.index == 2);
+  bus.count = 1;
+  assert(readAngleWord(bus, 0x36, 14) == 0xffff && bus.index == 2);
+  for (unsigned n = 0; n <= 65535; ++n) {
+    AngleGuard g;
+    assert((g.sample(n) == AngleGuard::Good) == (n < 4096));
+  }
+  AngleGuard guard;
+  assert(guard.sample(4095) == AngleGuard::Good);
+  assert(guard.sample(0) == AngleGuard::Good);
+  guard = {};
+  assert(guard.sample(0x7ff) == AngleGuard::Good);
+  assert(guard.sample(0x700) == AngleGuard::Fault);
+  assert(guard.sample(0x800) == AngleGuard::Settling);
+  assert(guard.sample(0x801) == AngleGuard::Settling);
+  assert(guard.sample(0x800) == AngleGuard::Good);
+  assert(guard.sample(0x1800) == AngleGuard::Fault);
+
+  assert(exchange(14, 30, 13500, 6, 0, 0, 1, 5, 128)[4] == 5);
+  for (int i = 0; i < 5; ++i) steeringObserve(true, 234, 2, 11, 13510 + i*30);
+  assert(!steeringObserve(false, 0, 0, 0, 13660, 2048, 3, 0x1800));
+  assert(steeringLastLoss().raw == 0x1800 && steeringObserverPending());
+  for (int i = 0; i < 2; ++i)
+    assert(!steeringObserve(false, 0, 0, 0, 13690+i*30, 4096, 3));
+  for (int i = 0; i < 5; ++i)
+    assert(!steeringObserve(true, 234, 2, 11, 13750+i*30));
+  assert(exchange(14, 31, 13880, 6, 0, 0, 2, 5, 128)[4] == 5);
+  for (int i = 0; i < 3; ++i)
+    assert(!steeringObserve(true, 234, 2, 11, 13900+i*30));
+  assert(steeringObserve(true, 234, 2, 11, 13990) == 41);
+  assert(!steeringObserve(false, 0, 0, 0, 14020, 2048, 3, 0x1800));
+  assert(!steeringObserverPending());
+  uint8_t key = 7;
+  for (int flag : {1, 2, 4, 8, 16, 32, 64, 1024, 8192, 0}) {
+    uint32_t now = 14500 + key*500;
+    assert(exchange(14, 32+key, now, key, 0, 0, 1, 5, 128)[4] == 5);
+    assert(!steeringObserve(false, 0, 0, 0, now+30, 2048|flag, 3, flag ? 0x1800 : 0xffff));
+    assert(!steeringObserverPending());
+    ++key;
+  }
+  SteeringObserver held;
+  held.token = 50;
+  assert(held.configure(50, 1, 5, 0, 128));
+  held.sensorFault(100);
+  assert(held.configure(50, 2, 5, 110, 128) && held.sensorHold);
+  held.observe(100, 200, 10, 200);
+  assert(held.configure(50, 3, 5, 300, 255) && held.sensorHold);
+  assert(!held.configure(50, 4, 5, 700, 128));
+  assert(!held.mode && held.reason == SteeringObserver::Timeout);
 }

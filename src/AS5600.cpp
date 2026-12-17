@@ -1,4 +1,5 @@
 #include "AS5600.h"
+#include "angle_guard.h"
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -138,13 +139,12 @@ uint16_t AS5600::getRawAngle() {
 }
 
 uint16_t AS5600::getAngle() {
-    uint16_t val;
-    return i2cRead16(REG_ANG_MSB, val) ? val : 0xFFFF;
+    return readAngleWord(Wire, _addr, REG_ANG_MSB);
 }
 
 float AS5600::getAngleDegrees() {
     uint16_t ang = getAngle();
-    if (ang == 0xFFFF) return -1.0f;
+    if (ang > 4095) return -1.0f;
     return (ang * 360.0f) / 4096.0f;
 }
 

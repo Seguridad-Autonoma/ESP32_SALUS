@@ -330,3 +330,33 @@ la edad UART en ticks, mode el perfil anterior. flags suma los siguientes bits.
 del comando pueden ser antiguos. Cero antes de la primera pérdida.
 Una pausa por plan no cancela la sesión. Una pérdida de elegibilidad sí
 requiere otra activación explícita. Nunca renovar con un token invalidado.
+
+### AS5600 y recuperación en patrulla (v4, 2026-12-17)
+
+ANGLE se lee desde 0x0E en una única petición de dos bytes. Se rechazan
+palabras mayores a 4095 y saltos circulares de al menos 240 cuentas
+(21,09 grados por muestra, umbral provisional para banco). No se enmascara
+el nibble alto. El puente de dirección se detiene y el PID se reinicia ante
+una muestra rechazada. Se requieren tres muestras válidas consecutivas para
+retomar el PID. Un salto persistente respecto de la última referencia aceptada
+puede dejar la dirección inhibida. Esta protección local no ordena frenar la
+tracción. Verificar en banco el comportamiento del sistema completo antes de
+autorizar movimiento, incluidos los extremos, el arranque y la pérdida del bus.
+
+Solo el perfil 5 conserva su sesión ante una única anomalía aislada de valor
+con el resto de condiciones válidas. No hay pulsos durante la recuperación.
+Se exige una renovación posterior a las tres muestras válidas, con secuencia
+y token correctos y código distinto de 255. Se reinicia el detector de reposo.
+El modo 5 por sí solo no acredita que se apliquen pulsos. No se modifica
+la ventana de 400 ms. Una segunda anomalía en la sesión, fallo de transporte
+(0xffff), parada, freno, pérdida de habilitación, UART caducada, límites o
+bloqueo RC cancelan la sesión. No se abre otra automáticamente.
+
+En pid.loss, raw es la palabra recibida en el evento del observador.
+2048 indica muestra rechazada, 4096 espera de estabilización y 8192 OTA.
+Los bits de seguridad se combinan. Se conserva el último evento incluso
+si se reanuda. No cambia la trama UART. Emparejar el SHA de ocho dígitos en
+la Jetson únicamente después del despliegue. Pruebas locales con
+`bash tools/test_steering_observer.sh /ruta/salus_robot` y
+`bash tools/tests/ota_guard_regression.sh`. Preparar sin transferencia con
+`python3 tools/jetson_ota.py build`.

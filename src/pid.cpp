@@ -12,6 +12,7 @@
 #include <esp_timer.h>
 
 #include "AS5600.h"
+#include "angle_guard.h"
 #include "fs_ia6.h"
 #include "h_bridge.h"
 #include "ota_telnet.h"
@@ -673,6 +674,7 @@ void taskPidControl(void* parameter) {
   int rcSteeringNeutralOffset = 0;
 
   PidTiming timing;
+  AngleGuard angleGuard;
   for (;;) {
     // RC is optional. Its notifications are not the PID clock.
     ulTaskNotifyTake(pdTRUE, period);
@@ -782,7 +784,10 @@ void taskPidControl(void* parameter) {
         steeringCommand,
         steeringFromPi ? kPiSteeringCommandDeadbandPercent : kRcSteeringCommandDeadbandPercent);
 
-    const float measuredDeg = cfg->sensor->getAngleDegrees();
+    const uint16_t rawAngle = cfg->sensor->getAngle();
+    const auto angleState = angleGuard.sample(rawAngle);
+    const float measuredDeg = angleState == AngleGuard::Good ?
+        rawAngle * (360.0f / 4096.0f) : -1.0f;
 
     const bool limitLeftActive = bridge_limit_left_active();
     const bool limitRightActive = bridge_limit_right_active();
@@ -804,6 +809,7 @@ void taskPidControl(void* parameter) {
     const bool shouldLog = cfg->log && (logInterval == 0 || (nowTicks - lastLog) >= logInterval);
 
     if (otaGuard::active()) {
+      if (steeringObserverPending()) steeringObserve(false, 0, 0, 0, millis(), 8192, piAgeTicks);
       bridge_stop();
       cfg->controller->reset();
       publishPidRuntimeSnapshot(runtimeSnapshot);
@@ -845,6 +851,11 @@ void taskPidControl(void* parameter) {
                              measuredDeg >= 0.0f ? computeAngleError(targetDeg, measuredDeg) : 0.0f,
                              millis());
     }
+    const uint16_t safetyLoss = ((!steeringFromPi || !piFresh) ? 1 : 0) |
+        (!piSnapshot.driveEnabled ? 2 : 0) | (piSnapshot.estop ? 4 : 0) |
+        (piSnapshot.brake ? 8 : 0) | (!piSnapshot.speedCmdCentiMps ? 16 : 0) |
+        (limitLeftActive ? 32 : 0) | (limitRightActive ? 64 : 0) |
+        (rcSafetyLockActive ? 1024 : 0);
     bool skipControl = false;
     if (rcSafetyLockActive) {
       cfg->controller->reset();
@@ -885,11 +896,7 @@ void taskPidControl(void* parameter) {
       }
 
       if (steeringObserverPending()) {
-        const uint16_t loss = ((!steeringFromPi || !piFresh) ? 1 : 0) |
-            (!piSnapshot.driveEnabled ? 2 : 0) | (piSnapshot.estop ? 4 : 0) |
-            (piSnapshot.brake ? 8 : 0) | (!piSnapshot.speedCmdCentiMps ? 16 : 0) |
-            (limitLeftActive ? 32 : 0) | (limitRightActive ? 64 : 0) |
-            (!isfinite(outputPercent) ? 128 : 0);
+        const uint16_t loss = safetyLoss | (!isfinite(outputPercent) ? 128 : 0);
         const int8_t boost = steeringObserve(!loss, measuredDeg, errorDeg,
                                              loss ? 0 : static_cast<int8_t>(outputPercent),
                                              millis(), loss, piAgeTicks);
@@ -981,7 +988,9 @@ void taskPidControl(void* parameter) {
 
     if (skipControl && steeringObserverPending()) {
       steeringObserve(false, 0, 0, 0, millis(),
-                      (rcSafetyLockActive ? 1024 : 0) | (measuredDeg < 0 ? 2048 : 0), piAgeTicks);
+                      safetyLoss | (angleState == AngleGuard::Fault ? 2048 :
+                                    angleState == AngleGuard::Settling ? 4096 : 0),
+                      piAgeTicks, rawAngle);
     }
     runtimeSnapshot.errorDeg = errorDeg;
     runtimeSnapshot.outputPercent = outputPercent;

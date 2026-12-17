@@ -3127,7 +3127,7 @@ void handleTelnetCommand(String line) {
   if (parsed.command == "pid.loss") {
     const auto loss = steeringLastLoss();
     sendTelnet(String("[PID] loss_ms=") + loss.timeMs + " age_ticks=" + loss.ageTicks +
-               " flags=" + loss.flags + " mode=" + int(loss.mode));
+               " flags=" + loss.flags + " mode=" + int(loss.mode) + " raw=" + loss.raw);
     return;
   }
   // Orden fijo de dispatch para preservar compatibilidad de comandos.
