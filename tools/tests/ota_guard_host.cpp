@@ -55,6 +55,8 @@ int main(int argc, char** argv) {
   if(s=="valid") imageState=ESP_OTA_IMG_VALID;
   if(s=="new") imageState=ESP_OTA_IMG_NEW;
   if(s=="serial") error=ESP_ERR_NOT_FOUND;
+  if(s=="undefined") imageState=ESP_OTA_IMG_UNDEFINED;
+  if(s=="not-supported") error=ESP_ERR_NOT_SUPPORTED;
   if(s=="read-error") error=ERR;
   if(s=="no-backup") fallback=false;
   if(s=="timer-fail") timerFail=true;
@@ -64,12 +66,18 @@ int main(int argc, char** argv) {
   const auto start=clockMs;
   try {
     otaGuard::begin();
-    if(s=="valid" || s=="serial") {
+    if(s=="valid" || s=="serial" || s=="undefined" || s=="not-supported") {
       assert(!otaGuard::active() && !callback && !confirms && !rollbacks); return 0;
     }
     assert(otaGuard::active());
     if(s=="new" || s=="no-backup" || s=="read-error") {
-      otaGuard::poll(); assert(!callback && !confirms && !rollbacks); return 0;
+      for (unsigned t=0; t<=120000; t+=50) {
+        clockMs=start+t;
+        otaGuard::poll();
+        assert(otaGuard::active() && !callback && !confirms && !rollbacks);
+      }
+      assert(std::string(otaGuard::status()).find("hold:")==0);
+      return 0;
     }
     if(s=="hang") { clockMs+=75000; callback(nullptr); assert(false); }
     for(unsigned t=0;t<=60000;t+=50) {

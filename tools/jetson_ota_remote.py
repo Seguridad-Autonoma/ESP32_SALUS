@@ -33,6 +33,35 @@ def probe(ip):
         print("ArduinoOTA UDP 3232 respondió AUTH. Desafío cancelado.")
 
 
+def authenticate(ip, password):
+    # One credential check. No image, no TCP listener. Arduino Update rejects
+    # size 0 at begin(), before selecting a slot. Expect OTA_BEGIN_ERROR.
+    if not password:
+        raise ValueError("Falta contraseña OTA")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.bind((ip, 0))
+        udp.connect((AP, 3232))
+        udp.settimeout(3)
+        udp.send(b"0 0 0 " + b"0" * 32 + b"\n")
+        try:
+            m = re.fullmatch(rb"AUTH ([a-fA-F0-9]{32})", udp.recv(128))
+            if not m:
+                raise RuntimeError("Desafío OTA ausente")
+            nonce = secrets.token_hex(16).encode()
+            key = hashlib.md5(password.encode()).hexdigest().encode()
+            answer = hashlib.md5(b":".join([key, m[1], nonce])).hexdigest().encode()
+            udp.send(b"200 " + nonce + b" " + answer + b"\n")
+            reply = udp.recv(128)
+        except Exception:
+            udp.send(b"999\n")
+            raise
+        if reply != b"OK":
+            raise RuntimeError("La ESP32 no confirmó la credencial OTA")
+        print("Autenticación OTA OK. Tamaño y puerto TCP cero.")
+    time.sleep(1)
+    probe(ip)
+
+
 def check_network():
     def route(target):
         return json.loads(subprocess.check_output(["ip", "-j", "route", "get", target]))[0]
@@ -92,6 +121,8 @@ def remote():
         print(f"{ip} -> {AP} por {DEV}")
         if mode == "probe":
             probe(ip)
+        elif mode == "auth":
+            authenticate(ip, data["auth"])
         elif mode == "flash":
             probe(ip)
             time.sleep(1)

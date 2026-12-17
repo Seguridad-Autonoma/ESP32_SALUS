@@ -25,7 +25,7 @@ def revision(project):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["probe", "connect", "build", "flash"], nargs="?", default="probe")
+    parser.add_argument("mode", choices=["probe", "auth", "connect", "build", "flash"], nargs="?", default="probe")
     args = parser.parse_args()
     project = Path(__file__).resolve().parents[1]
     ini = (project / "platformio.ini").read_text()
@@ -34,6 +34,8 @@ def main():
         return re.search(r'-D' + key + r'=\\"([^"\\]+)\\"', ini)[1]
 
     data = dict(mode=args.mode, wifi=setting("WIFI_AP_PASS"))
+    if args.mode == "auth":
+        data["auth"] = setting("OTA_PASSWORD")
     if args.mode in ("flash", "build"):
         if args.mode == "flash" and not sys.stdin.isatty():
             parser.error("flash requiere confirmación interactiva")

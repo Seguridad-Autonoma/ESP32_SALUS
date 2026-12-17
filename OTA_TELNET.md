@@ -53,8 +53,21 @@ el perfil al terminar, con el mismo límite de 60 segundos. Si hay timeout,
 revisar la red antes de repetir. No ejecutar durante otra actualización.
 
 El 17/12/2026 la Jetson obtuvo `192.168.4.2`, se recibió AUTH en dos pruebas
-y HTTPS siguió disponible antes, durante y después. Quedan pendientes la
-validación de la contraseña OTA, la escritura y el reinicio en hardware.
+y HTTPS siguió disponible antes, durante y después.
+
+### Validar una credencial configurada sin transferir firmware
+
+`python3 tools/jetson_ota.py auth` responde una sola vez al desafío con la
+clave configurada. Envía sólo UDP con puerto de transferencia y tamaño cero.
+ArduinoOTA 2.0.17 devuelve OK antes de Update.begin, que rechaza tamaño
+cero antes de seleccionar partición. Es esperable OTA_BEGIN_ERROR. No abrir
+una carga simultánea. El cliente no abre un servidor TCP y vuelve a consultar
+AUTH para comprobar la disponibilidad. No usar con otras implementaciones
+sin revisar su manejo del tamaño cero.
+
+El 17/12/2026 la ESP32 aceptó la credencial y volvió a responder AUTH tras
+la prueba. El perfil temporal fue eliminado. No se probó escritura, reinicio
+ni recuperación física.
 
 ### Flasheo real, solo durante mantenimiento autorizado
 
@@ -494,7 +507,16 @@ verifyRollbackLater aplaza la confirmación automática de Arduino. El superviso
 de src/ota_guard.cpp actúa en PENDING_VERIFY. Un arranque normal ya validado,
 sin registro OTA, de fábrica o UNDEFINED no inicia una prueba. Una imagen
 NEW que siga en NEW al entrar a la aplicación es sospechosa y queda inhibida.
-Por eso es imprescindible comprobar el bootloader antes de confiar en el mecanismo.
+Con un bootloader sin rollback, NEW puede permanecer en NEW. En ese caso
+el supervisor mantiene hold indefinidamente, sin timer ni solicitud de retorno.
+En hold la tarea omite ArduinoOTA.handle y sólo permite consultar ota.status
+por Telnet. Reiniciar con el mismo estado no resuelve el bloqueo. Puede
+requerir intervención física. Si en cambio el instalador deja UNDEFINED,
+la aplicación inicia normalmente sin evaluación ni recuperación automática.
+Una consulta sin registro o no soportada también sigue el arranque normal.
+Sin arranque de la aplicación no hay supervisor. No iniciar la primera OTA
+sin recuperación local disponible. Una respuesta AUTH u OK no revela el
+bootloader ni el estado de la partición anterior.
 
 - Sólo se acepta una prueba con alternativa arrancable según ESP-IDF. Sin ella
   se mantiene la inhibición y se requiere intervención. No reiniciar a ciegas.
