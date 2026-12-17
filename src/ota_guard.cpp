@@ -15,9 +15,15 @@
 extern "C" bool verifyRollbackLater() { return true; }
 
 namespace otaGuard {
-std::atomic<bool> inhibited{false};
+std::atomic<Mode> mode{Mode::Trial};
 namespace {
 std::atomic<const char*> state{"normal"};
+bool writable = false;  // Initialized once, before any worker starts.
+
+void hold(const char* reason) {
+  state.store(reason);
+  mode.store(Mode::Recovery);
+}
 std::atomic<uint32_t> beats[static_cast<unsigned>(Signal::Count)]{};
 std::atomic<uint32_t> faults{0};
 std::atomic<bool> armed{false};
@@ -42,18 +48,34 @@ void timeout(void*) {
 
 const char* status() { return state.load(); }
 
+bool acceptsUpload() {
+  return writable && mode.load() != Mode::Trial;
+}
+
 void begin() {
   const auto* running = esp_ota_get_running_partition();
+  const auto* next = esp_ota_get_next_update_partition(nullptr);
+  const auto* data = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+                                              ESP_PARTITION_SUBTYPE_DATA_OTA, nullptr);
+  // The Arduino updater can select the running slot on a single-slot layout.
+  writable = running && next && data && data->size >= 0x2000 &&
+             (uint64_t(next->address) + next->size <= running->address ||
+              uint64_t(running->address) + running->size <= next->address);
+  if (!running) return hold("hold: unknown running slot");
   esp_ota_img_states_t image{};
   const esp_err_t err = esp_ota_get_state_partition(running, &image);
-  // Initial cable installation may have no OTA record.
-  if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_NOT_SUPPORTED ||
-      (err == ESP_OK && (image == ESP_OTA_IMG_VALID || image == ESP_OTA_IMG_UNDEFINED))) return;
-  inhibited.store(true);
-  state.store("hold: unexpected OTA state");
-  if (err != ESP_OK || image != ESP_OTA_IMG_PENDING_VERIFY) return;
-  state.store("hold: no verified fallback");
-  if (!esp_ota_check_rollback_is_possible()) return;
+  if (err == ESP_ERR_NOT_FOUND) return hold("hold: missing OTA record");
+  if (err == ESP_ERR_NOT_SUPPORTED) return hold("hold: unsupported OTA state");
+  if (err != ESP_OK) return hold("hold: OTA state read failed");
+  if (image == ESP_OTA_IMG_VALID) {
+    mode.store(Mode::Normal);
+    return;
+  }
+  if (image == ESP_OTA_IMG_NEW) return hold("hold: NEW not transitioned");
+  if (image == ESP_OTA_IMG_UNDEFINED) return hold("hold: UNDEFINED");
+  if (image != ESP_OTA_IMG_PENDING_VERIFY) return hold("hold: unexpected OTA state");
+  if (!writable) return hold("hold: no separate OTA slot or metadata");
+  if (!esp_ota_check_rollback_is_possible()) return hold("hold: no verified fallback");
   esp_timer_create_args_t args{};
   args.callback = timeout;
   args.name = "ota_trial";
@@ -61,7 +83,7 @@ void begin() {
   if (esp_timer_create(&args, &deadline) != ESP_OK ||
       esp_timer_start_once(deadline, 75000000ULL) != ESP_OK) {
     Platform{}.rollback();
-    return;
+    return hold("hold: timer and rollback failed");
   }
   trial.start = millis();
   state.store("pending");
@@ -102,9 +124,9 @@ void poll() {
   esp_timer_delete(deadline);
   if (result == Decision::Normal) {
     state.store("validated");
-    inhibited.store(false);
+    mode.store(Mode::Normal);
   } else {
-    state.store("hold: rollback failed");
+    hold("hold: rollback failed");
   }
 }
 }

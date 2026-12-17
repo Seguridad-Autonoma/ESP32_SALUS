@@ -504,19 +504,38 @@ Conservar el binario anterior validado, su hash y acceso físico por cable.
 
 El SDK local habilita CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE. El hook C
 verifyRollbackLater aplaza la confirmación automática de Arduino. El supervisor
-de src/ota_guard.cpp actúa en PENDING_VERIFY. Un arranque normal ya validado,
-sin registro OTA, de fábrica o UNDEFINED no inicia una prueba. Una imagen
-NEW que siga en NEW al entrar a la aplicación es sospechosa y queda inhibida.
-Con un bootloader sin rollback, NEW puede permanecer en NEW. En ese caso
-el supervisor mantiene hold indefinidamente, sin timer ni solicitud de retorno.
-En hold la tarea omite ArduinoOTA.handle y sólo permite consultar ota.status
-por Telnet. Reiniciar con el mismo estado no resuelve el bloqueo. Puede
-requerir intervención física. Si en cambio el instalador deja UNDEFINED,
-la aplicación inicia normalmente sin evaluación ni recuperación automática.
-Una consulta sin registro o no soportada también sigue el arranque normal.
-Sin arranque de la aplicación no hay supervisor. No iniciar la primera OTA
-sin recuperación local disponible. Una respuesta AUTH u OK no revela el
-bootloader ni el estado de la partición anterior.
+de src/ota_guard.cpp separa el permiso de actualización de la inhibición
+de los actuadores. No se habilita tracción por haber recibido una carga.
+
+| Estado al arrancar | Movimiento | Servicio OTA |
+| --- | --- | --- |
+| VALID o prueba confirmada | Política normal, incluidas las paradas | Disponible si cumple requisitos |
+| PENDING_VERIFY con alternativa y temporizador | Inhibido | Pausado durante la evaluación |
+| NEW sin transición, UNDEFINED, registro ausente, no soportado o ilegible | Inhibido | Recuperación |
+| Sin alternativa válida en prueba o reversión que devuelve error | Inhibido | Recuperación |
+
+En recuperación se pide freno completo, se fuerza el acelerador al mínimo y
+se mantiene deshabilitado el puente de dirección. Se ignoran cambios de
+configuración por UART y comandos Telnet de control. La tarea mantiene el AP
+de rescate aun si hay otra red disponible y reintenta iniciarlo si pierde IP.
+No se programa otro reinicio ni se confirma la imagen en este estado.
+Consultar `ota.status` por Telnet para conocer el motivo de hold y la política
+de movimiento y carga. `upload=enabled` indica permiso local. Comprobar además
+la conectividad y la autenticación con `python3 tools/jetson_ota.py auth`.
+
+La carga requiere clave OTA no vacía, partición alternativa separada y
+otadata de al menos 8192 bytes. El cliente sigue validando el hash y pidiendo
+confirmación interactiva. La nueva carga puede sobrescribir la copia anterior
+del otro slot. El servicio OTA de Arduino escribe la aplicación, no sustituye
+el bootloader ni la tabla. Si persiste NEW o UNDEFINED después de otra carga,
+esta versión vuelve a quedar inhibida. También puede ocurrir con una instalación
+por cable sin registro OTA. No hay desbloqueo por temporizador ni por Telnet.
+No confundir una actualización disponible con el retorno automático al servicio.
+
+Si no arranca la aplicación, no funciona la radio o falta espacio de actualización,
+puede ser necesaria una intervención física. No iniciar la primera OTA sin
+recuperación local disponible. Una respuesta AUTH u OK no revela el bootloader
+ni el estado de la partición anterior.
 
 - Sólo se acepta una prueba con alternativa arrancable según ESP-IDF. Sin ella
   se mantiene la inhibición y se requiere intervención. No reiniciar a ciegas.
@@ -571,7 +590,9 @@ Comparar archivos compilados localmente no identifica la placa.
 ### Evidencia y pruebas pendientes
 
 Ejecutar bash tools/tests/ota_guard_regression.sh para probar el supervisor
-real en host con IDF, temporizador, UART y sensores simulados. En banco,
+real en host con IDF, temporizador, UART y sensores simulados. Ejecutar
+`python3 tools/tests/ota_recovery_io.py` para probar el despacho de OTA, el
+AP de rescate y las salidas con periféricos simulados. En banco,
 probar con una segunda placa y una imagen previa conocida. Comprobar arranque
 sano, pérdida de UART, reinicio durante prueba y vuelta efectiva al SHA anterior.
 Medir tiempos, comprobar freno, centro, límites, parada remota y física, RC y

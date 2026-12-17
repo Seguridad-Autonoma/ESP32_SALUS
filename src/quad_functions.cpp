@@ -1156,7 +1156,7 @@ QuadDriveRcDebugSnapshot makeRcDebugSnapshot(int rawThrottle,
 }
 
 int applyThrottleActuation(bool throttleInhibit, int commandValue) {
-  if (throttleInhibit) {
+  if (throttleInhibit || otaGuard::active()) {
     quadThrottleStop();
     return g_lastDuty;
   }
