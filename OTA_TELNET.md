@@ -1,5 +1,85 @@
 # Comandos OTA y Logs WiFi (`ESP32_SALUS`)
 
+
+## Desde la computadora por SSH a la Jetson sin perder Internet
+
+Ejecutar desde la raíz de `ESP32_SALUS`. Se necesita Python 3, el alias SSH
+`jetson` con clave y permiso sudo en la Jetson. El script pide la contraseña
+de sudo por terminal y lee la clave del AP de `platformio.ini`. Los datos
+viajan por la entrada estándar de SSH. No pegar claves en comandos ni logs.
+
+### Conectarse durante 60 segundos
+
+```bash
+python3 tools/jetson_ota.py connect
+```
+
+Esperar el mensaje de conexión disponible. En otra terminal, comprobar desde
+la Jetson las dos rutas, la comunicación y la salida HTTPS.
+
+```bash
+ssh jetson
+ip route get 192.168.4.1
+ip route get 1.1.1.1
+ping -c 3 192.168.4.1
+curl -fsS -o /dev/null -w '%{http_code} %{local_ip}\n' https://example.com
+```
+
+- La Jetson debe tener Ethernet `enP8p1s0` como salida a Internet y Wi-Fi
+  `wlP1p1s0` libre. La ESP32 debe estar anunciando su AP de rescate
+  `esp32-salus`. Si ya está conectada a otra red, el AP puede no estar disponible.
+- El perfil temporal usa DHCP solo para la red local de la ESP32. Ignora rutas
+  y DNS automáticos, excluye la ruta por defecto, desactiva IPv6 en ese perfil
+  y evita la reconexión automática. La ruta a `192.168.4.1` debe ser directa por
+  Wi-Fi. El tráfico a `1.1.1.1` debe seguir por Ethernet.
+- Antes de activar el perfil, systemd programa su eliminación en la Jetson.
+  Los 60 segundos cuentan desde ese momento, incluso si se corta SSH.
+  Si hace falta terminar antes, identificar el perfil de esta ejecución en
+  `nmcli con show --active` y usar `sudo nmcli con delete NOMBRE_DEL_PERFIL`.
+  Comprobar con `nmcli device status` que el Wi-Fi quedó desconectado.
+- Evitar sesiones Telnet simultáneas. Un nuevo cliente desplaza al anterior
+  y la consola permite actuar sobre el robot.
+
+### Consultar ArduinoOTA sin enviar firmware
+
+```bash
+python3 tools/jetson_ota.py probe
+```
+
+Es el modo predeterminado. Envía una invitación UDP de tamaño cero a
+`192.168.4.1:3232`, espera un desafío AUTH y envía un comando inválido para
+salir de WAITAUTH. No responde al desafío ni abre un servidor TCP. Elimina
+el perfil al terminar, con el mismo límite de 60 segundos. Si hay timeout,
+revisar la red antes de repetir. No ejecutar durante otra actualización.
+
+El 17/12/2026 la Jetson obtuvo `192.168.4.2`, se recibió AUTH en dos pruebas
+y HTTPS siguió disponible antes, durante y después. Quedan pendientes la
+validación de la contraseña OTA, la escritura y el reinicio en hardware.
+
+### Flasheo real, solo durante mantenimiento autorizado
+
+Inmovilizar el robot, aislar la tracción, tener el E-stop accesible y asegurar
+alimentación estable y recuperación por cable. El callback OTA no inhibe los
+actuadores. Actualizar la referencia con `git fetch origin main` y revisar
+`git diff origin/main...HEAD`. Se exige árbol limpio y que HEAD incluya
+origin/main local. La herramienta no consulta GitHub por sí sola.
+Para compilar sin SSH, red del robot ni escritura en placa, usar
+`python3 tools/jetson_ota.py build`. Registrar commit y SHA-256.
+Comparar el hash al confirmar flash y cancelar si cambió. Revisar compatibilidad de particiones y protocolo
+UART. Ejecutar únicamente si se quiere escribir y reiniciar la placa.
+
+```bash
+python3 tools/jetson_ota.py flash
+```
+
+Requiere `pio` local. Compila `esp32dev-ota-ap`, muestra SHA-256 y exige
+confirmación interactiva con FLASHEAR y los ocho primeros dígitos del commit. Envía el binario y el espota.py del framework por
+SSH. En la Jetson verifica el hash, consulta AUTH y usa espota con retorno
+TCP al puerto 3233 de la IP Wi-Fi. El temporizador de respaldo es de 600 s
+en este modo. No cortar SSH ni la alimentación. Ante un error comprobar el
+estado de la placa antes de reintentar. El éxito de espota no confirma el
+arranque. Antes de habilitar movimiento verificar versión, telemetría UART,
+RC, failsafe, frenos y dirección en condiciones de banco.
 Nota operacional: la UI web local fue removida. Las herramientas host soportadas son CLI Telnet y scripts HIL en `tools/tests`.
 
 ## Requisito rapido
@@ -7,7 +87,7 @@ Nota operacional: la UI web local fue removida. Las herramientas host soportadas
 Ejecutar desde la carpeta del proyecto:
 
 ```bash
-cd /home/leo/codigo/ESP32_SALUS
+cd /home/leosole/Desktop/SALUS/ESP32_SALUS
 ```
 
 Si `pio` no esta en `PATH`, usar:
@@ -397,3 +477,35 @@ python3 tools/tests/find_min_throttle_hil.py --host esp32-salus.local
 Salidas:
 - `artifacts/min_throttle_hil_report.json`
 - `artifacts/min_throttle_hil_report.md`
+
+## Recuperación y parada remota en la revisión de diciembre de 2026
+
+El entorno esp32dev-ota-ap hereda esp32dev. La tabla default.csv local tiene
+dos slots de 0x140000 bytes y otadata. El binario OTA de aplicación no sustituye
+la tabla ni el bootloader instalado. Comprobar en banco que ambos sean compatibles.
+Conservar el binario anterior validado, su hash y acceso físico por cable.
+
+El SDK local activa CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE. En esp32-hal-misc.c
+verifyRollbackLater() devuelve false y verifyOta() true. Arduino confirma la
+imagen pendiente antes de setup(). Un fallo de UART, control o Wi-Fi posterior
+puede dejarla confirmada y sin acceso remoto. No asumir recuperación automática.
+El retorno al PI por UART cambia el modo de trabajo de la aplicación en marcha.
+
+Para una futura prueba en banco con tracción aislada, verificar primero el
+bootloader y la imagen anterior arrancable. Diferir la confirmación con
+verifyRollbackLater, sólo en PENDING_VERIFY. Comprobar tareas, salidas inhibidas,
+UART bidireccional de mantenimiento y acceso OTA dentro de un plazo acotado.
+Confirmar con esp_ota_mark_app_valid_cancel_rollback sólo al pasar las pruebas.
+Ante fallo solicitar esp_ota_mark_app_invalid_rollback_and_reboot y prever
+watchdog independiente para un bloqueo. Ensayar arranque correcto, reinicio
+antes de confirmar, fallo inducido y ausencia de imagen previa. Verificar
+revisión y estado tras cada reinicio. No activar este diseño sin esas pruebas.
+Referencia https://docs.espressif.com/projects/esp-idf/en/v4.4.8/esp32/api-reference/system/ota.html
+
+La parada UART integrada en ad03e5a conserva la orden aceptada al perder datos,
+bloquea RC y overrides de tracción y pide 100 % de freno. Una trama fresca
+sin estop la libera. El latch reside en RAM y se pierde al reiniciar.
+Nunca depender de esa orden durante OTA. No reanudar la marcha automáticamente.
+Prueba local del latch sin hardware con
+`c++ -Iinclude tools/tests/uart_estop_latch.cpp -o /tmp/salus-latch && /tmp/salus-latch`.
+Pruebas del cliente con `python3 -m unittest tools.tests.test_jetson_ota`.
