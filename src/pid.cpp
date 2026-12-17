@@ -1,3 +1,4 @@
+#include "uart_snapshot_age.h"
 #include "pid_timing.h"
 #include "ota_guard.h"
 #include "steering_diagnostics.h"
@@ -764,15 +765,9 @@ void taskPidControl(void* parameter) {
     }
 
     PiCommsRxSnapshot piSnapshot{};
-    const bool piDriverReady = piCommsGetRxSnapshot(piSnapshot);
     TickType_t piAgeTicks = 0;
-    bool piAgeValid = false;
-    if (piSnapshot.lastFrameTick != 0) {
-      piAgeTicks = nowTicks - piSnapshot.lastFrameTick;
-      piAgeValid = true;
-    }
-    const bool piFresh =
-        piDriverReady && piSnapshot.hasFrame && piAgeValid && piAgeTicks <= kPiSnapshotFreshTicks;
+    const bool piFresh = readFreshUart(piSnapshot, piAgeTicks, kPiSnapshotFreshTicks,
+                                      piCommsGetRxSnapshot, [] { return xTaskGetTickCount(); });
 
     int steeringCommand = rcSteeringCorrected;
     bool steeringFromPi = false;
@@ -819,7 +814,7 @@ void taskPidControl(void* parameter) {
     }
 
     if (calibration.active) {
-      if (steeringObserverPending()) steeringObserve(false, 0, 0, 0, millis());
+      if (steeringObserverPending()) steeringObserve(false, 0, 0, 0, millis(), 256, piAgeTicks);
       if (steeringDiagnosticProfilePending())
         steeringDiagnosticTick(*cfg->controller, false, false, 0.0f, millis());
       if (rcSafetyLockActive) {
@@ -890,12 +885,14 @@ void taskPidControl(void* parameter) {
       }
 
       if (steeringObserverPending()) {
-        const bool eligible = steeringFromPi && piFresh && piSnapshot.driveEnabled &&
-                              !piSnapshot.estop && !piSnapshot.brake && piSnapshot.speedCmdCentiMps > 0 &&
-                              !limitLeftActive && !limitRightActive && isfinite(outputPercent);
-        const int8_t boost = steeringObserve(eligible, measuredDeg, errorDeg,
-                                             eligible ? static_cast<int8_t>(outputPercent) : 0,
-                                             millis());
+        const uint16_t loss = ((!steeringFromPi || !piFresh) ? 1 : 0) |
+            (!piSnapshot.driveEnabled ? 2 : 0) | (piSnapshot.estop ? 4 : 0) |
+            (piSnapshot.brake ? 8 : 0) | (!piSnapshot.speedCmdCentiMps ? 16 : 0) |
+            (limitLeftActive ? 32 : 0) | (limitRightActive ? 64 : 0) |
+            (!isfinite(outputPercent) ? 128 : 0);
+        const int8_t boost = steeringObserve(!loss, measuredDeg, errorDeg,
+                                             loss ? 0 : static_cast<int8_t>(outputPercent),
+                                             millis(), loss, piAgeTicks);
         if (boost && boost * outputPercent >= 0 &&
             !(neutralCommand && fabsf(errorDeg) <= kNeutralHoldErrorDeg)) {
           outputPercent = boost;
@@ -961,7 +958,7 @@ void taskPidControl(void* parameter) {
           msg += steeringCommandRaw;
         }
         msg += steeringFromPi ? " (PI" : " (RC";
-        if (steeringFromPi && piAgeValid) {
+        if (steeringFromPi) {
           msg += " ageMs=";
           msg += static_cast<int>(piAgeTicks * portTICK_PERIOD_MS);
         }
@@ -982,7 +979,10 @@ void taskPidControl(void* parameter) {
       }
     }
 
-    if (skipControl && steeringObserverPending()) steeringObserve(false, 0, 0, 0, millis());
+    if (skipControl && steeringObserverPending()) {
+      steeringObserve(false, 0, 0, 0, millis(),
+                      (rcSafetyLockActive ? 1024 : 0) | (measuredDeg < 0 ? 2048 : 0), piAgeTicks);
+    }
     runtimeSnapshot.errorDeg = errorDeg;
     runtimeSnapshot.outputPercent = outputPercent;
     steeringDiagnosticSample(runtimeSnapshot, appliedPwm);

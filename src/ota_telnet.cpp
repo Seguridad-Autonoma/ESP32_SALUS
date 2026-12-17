@@ -1,3 +1,4 @@
+#include "steering_diagnostics.h"
 #include "ota_guard.h"
 #include "ota_telnet.h"
 
@@ -3121,6 +3122,12 @@ void handleTelnetCommand(String line) {
     sendTelnet(String("[OTA] ") + otaGuard::status() +
                (otaGuard::active() ? " motion=inhibited" : " motion=normal-policy") +
                (otaGuard::acceptsUpload() && strlen(OTA_PASSWORD) ? " upload=enabled" : " upload=blocked"));
+    return;
+  }
+  if (parsed.command == "pid.loss") {
+    const auto loss = steeringLastLoss();
+    sendTelnet(String("[PID] loss_ms=") + loss.timeMs + " age_ticks=" + loss.ageTicks +
+               " flags=" + loss.flags + " mode=" + int(loss.mode));
     return;
   }
   // Orden fijo de dispatch para preservar compatibilidad de comandos.

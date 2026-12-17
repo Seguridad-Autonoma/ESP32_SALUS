@@ -307,3 +307,26 @@ y 4,561 con picos. En curvas, 4,296 a 4,310 y 4,305. Con retardo fijo
 de 60 ms los cambios también son inferiores al 1 %. La reproducción mantiene
 consignas grabadas y cambia el muestreo del PI y la planta. No mide error
 lateral ni realimentación de Nav2. El recorrido angular incluye giros deseados.
+
+### Diagnóstico de interrupción de perfil 5
+
+El 17/12/2026, trial955-6lIm en Jetson registró 31 confirmaciones (8,488 s
+entre primera y última). La respuesta 01000474647b6d04 indica solicitud
+rechazada, modo 0 y motivo 4. El token ya cambió. No es el motivo 3 de
+expiración. La excepción del cliente ocurre al decodificar ese rechazo.
+En 95517972 no se conserva qué condición falló. La carrera entre el reloj
+al despertar y la lectura posterior de RX se reproduce en host, sin poder
+atribuirle el episodio real. Ahora se lee el reloj después del snapshot
+en dirección y tracción. No se amplían los límites de 120 ni 400 ms.
+
+En la versión corregida consultar por Telnet de mantenimiento `pid.loss`
+tras un corte. Guarda sólo la última pérdida de elegibilidad en RAM,
+sin cambiar la trama UART. loss_ms es el tiempo desde arranque, age_ticks
+la edad UART en ticks, mode el perfil anterior. flags suma los siguientes bits.
+1 UART no fresca o sin autoridad Pi, 2 tracción deshabilitada, 4 estop,
+8 freno solicitado, 16 velocidad solicitada cero, 32/64 límite izq/der,
+128 salida no finita, 256 calibración, 512 ángulo/error inválido u otro,
+1024 bloqueo RC, 2048 sensor inválido. Si UART no está fresca los campos
+del comando pueden ser antiguos. Cero antes de la primera pérdida.
+Una pausa por plan no cancela la sesión. Una pérdida de elegibilidad sí
+requiere otra activación explícita. Nunca renovar con un token invalidado.

@@ -1,3 +1,4 @@
+#include "uart_snapshot_age.h"
 #include <cassert>
 #include <array>
 #include <cmath>
@@ -100,7 +101,9 @@ int main() {
   assert(!steeringObserverPending());
   assert(exchange(14, 23, 11500, 2, 0, 0, 1, 1)[3] == 1);
   assert(exchange(14, 24, 11750, 3, 0, 0, 1, 1)[3] == 0);
-  steeringObserve(false, 234, 2, 11, 11780);
+  steeringObserve(false, 234, 2, 11, 11780, 1, 121);
+  auto loss = steeringLastLoss();
+  assert(loss.mode == 1 && loss.flags == 1 && loss.ageTicks == 121 && loss.timeMs == 11780);
   assert(!steeringObserverPending());
   assert(pid.kp() == 6 && std::fabs(pid.ki() - 6.6f) < 0.001f);
 
@@ -156,6 +159,23 @@ int main() {
   o.expire(t + 60000u);
   assert(o.mode == 0 && o.reason == SteeringObserver::Timeout);
   assert(!o.configure(42, 1, 2, 0));
+
+  // Force a frame published by RX one tick after the PID sampled its wake time.
+  struct Snapshot { bool hasFrame; uint32_t lastFrameTick; } snapshot{};
+  uint32_t age = 0, clock = 8488;
+  const auto wake = clock;
+  auto receive = [&](Snapshot& frame) {
+    frame = {true, ++clock};
+    return true;
+  };
+  assert(readFreshUart(snapshot, age, 120u, receive, [&]{ return clock; }));
+  assert(age == 0 && wake - snapshot.lastFrameTick == UINT32_MAX);
+  auto keep = [](Snapshot&){ return true; };
+  snapshot.lastFrameTick = UINT32_MAX - 90;
+  assert(readFreshUart(snapshot, age, 120u, keep, []{ return 29u; }) && age == 120);
+  assert(!readFreshUart(snapshot, age, 120u, keep, []{ return 30u; }) && age == 121);
+  snapshot.hasFrame = false;
+  assert(!readFreshUart(snapshot, age, 120u, keep, []{ return 0u; }));
 
   SteeringObserver patrol;
   patrol.token = UINT32_MAX;

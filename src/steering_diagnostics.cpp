@@ -40,6 +40,7 @@ struct Profile { float kp, ki, kd; };
 static_assert(sizeof(Frame) == 12 && sizeof(Sample) == 8);
 portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 SteeringObserver observer{};
+SteeringLoss lastLoss{};
 std::atomic<bool> observing{false};
 Frame response{};
 Frame previousRequest{};
@@ -438,7 +439,15 @@ void steeringDiagnosticTiming(uint32_t executionUs, bool deadlineMissed) {
 
 bool steeringObserverPending() { return observing.load(std::memory_order_relaxed); }
 
-int8_t steeringObserve(bool eligible, float angle, float error, int8_t pwm, uint32_t nowMs) {
+SteeringLoss steeringLastLoss() {
+  portENTER_CRITICAL(&lock);
+  const SteeringLoss copy = lastLoss;
+  portEXIT_CRITICAL(&lock);
+  return copy;
+}
+
+int8_t steeringObserve(bool eligible, float angle, float error, int8_t pwm, uint32_t nowMs,
+                       uint16_t flags, uint32_t ageTicks) {
   eligible = eligible && angle >= 0 && angle < 360 && error >= -180 && error <= 180;
   const int16_t centered = eligible ? lroundf((angle - 180) * 100) : 0;
   const int16_t diff = eligible ? lroundf(error * 100) : 0;
@@ -446,7 +455,10 @@ int8_t steeringObserve(bool eligible, float angle, float error, int8_t pwm, uint
   portENTER_CRITICAL(&lock);
   if (observer.mode) {
     if (eligible) observer.observe(centered, diff, pwm, nowMs);
-    else observer.stop(SteeringObserver::Ineligible);
+    else {
+      lastLoss = {nowMs, ageTicks, uint16_t(flags ? flags : 512), observer.mode};
+      observer.stop(SteeringObserver::Ineligible);
+    }
     if (observer.actuating()) result = observer.proposed;
     observing.store(observer.mode != 0, std::memory_order_relaxed);
   }

@@ -1,3 +1,4 @@
+#include "uart_snapshot_age.h"
 #include "ota_guard.h"
 #include "uart_estop_latch.h"
 #include "quad_functions.h"
@@ -1316,15 +1317,9 @@ void taskQuadDriveControl(void* parameter) {
     const int rcFilteredThrottle = g_filteredThrottleValue;
 
     PiCommsRxSnapshot piSnapshot{};
-    const bool piDriverReady = piCommsGetRxSnapshot(piSnapshot);
     TickType_t piAgeTicks = 0;
-    bool piAgeValid = false;
-    if (piSnapshot.lastFrameTick != 0) {
-      piAgeTicks = sampleTick - piSnapshot.lastFrameTick;
-      piAgeValid = true;
-    }
-    const bool piFresh =
-        piDriverReady && piSnapshot.hasFrame && piAgeValid && piAgeTicks <= kPiSnapshotFreshTicks;
+    const bool piFresh = readFreshUart(piSnapshot, piAgeTicks, kPiSnapshotFreshTicks,
+                                      piCommsGetRxSnapshot, [] { return xTaskGetTickCount(); });
 
     const bool piEstopActive = uartEstopLatch.update(piFresh, piSnapshot.estop);
 
