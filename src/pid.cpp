@@ -1,3 +1,4 @@
+#include "pid_timing.h"
 #include "ota_guard.h"
 #include "steering_diagnostics.h"
 #include "pid.h"
@@ -656,7 +657,6 @@ void taskPidControl(void* parameter) {
   const TickType_t runtimeWarningCooldown = pdMS_TO_TICKS(1000);
   TickType_t lastDtWarningTick = 0;
   TickType_t lastRuntimeWarningTick = 0;
-  int64_t lastIterationStartUs = esp_timer_get_time();
 
   portENTER_CRITICAL(&g_pidMux);
   g_pidRuntimeSnapshot = PidRuntimeSnapshot{};
@@ -671,17 +671,19 @@ void taskPidControl(void* parameter) {
   int rcNeutralSampleCount = 0;
   int rcSteeringNeutralOffset = 0;
 
+  PidTiming timing;
   for (;;) {
-    const int64_t iterationStartUs = esp_timer_get_time();
-    uint32_t cycleUs = 0;
-    if (iterationStartUs > lastIterationStartUs) {
-      cycleUs = static_cast<uint32_t>(iterationStartUs - lastIterationStartUs);
-    }
-    lastIterationStartUs = iterationStartUs;
-    const uint32_t notificationCount = ulTaskNotifyTake(pdTRUE, period);
-    (void)notificationCount;
-
+    // RC is optional. Its notifications are not the PID clock.
+    ulTaskNotifyTake(pdTRUE, period);
     const uint32_t nowMicros = micros();
+    const uint32_t cycleUs = nowMicros - lastMicros;
+    const auto reportTiming = [&](bool sample) {
+      const uint32_t executionUs = micros() - nowMicros;
+      const bool missed = timing.missed(cycleUs, executionUs, expectedPeriodUs);
+      if (sample) steeringDiagnosticTiming(executionUs, missed);
+      systemDiagReportLoop(SystemDiagTaskId::kPid, cycleUs, expectedPeriodUs, missed, false);
+      return executionUs;
+    };
     float dtSeconds = computeDtSeconds(lastMicros, nowMicros);
     lastMicros = nowMicros;
 
@@ -810,6 +812,7 @@ void taskPidControl(void* parameter) {
       bridge_stop();
       cfg->controller->reset();
       publishPidRuntimeSnapshot(runtimeSnapshot);
+      reportTiming(false);
       otaGuard::pulse(otaGuard::Signal::Steering, runtimeSnapshot.sensorValid &&
                       isfinite(measuredDeg) && !calibration.active && !(limitLeftActive && limitRightActive));
       continue;
@@ -823,16 +826,14 @@ void taskPidControl(void* parameter) {
         stopCalibrationSession(calibration, cfg->controller);
         bridge_stop();
         publishPidRuntimeSnapshot(runtimeSnapshot);
-        const bool overrun = cycleUs > expectedPeriodUs;
-        systemDiagReportLoop(SystemDiagTaskId::kPid, cycleUs, expectedPeriodUs, overrun, notificationCount == 0);
+        reportTiming(false);
         continue;
       }
       emitCalibrationDebug(calibration, nowTicks, measuredDeg, limitLeftActive, limitRightActive);
       runtimeSnapshot.calibrationActive =
           processCalibrationStep(calibration, cfg, nowTicks, measuredDeg, limitLeftActive, limitRightActive);
       publishPidRuntimeSnapshot(runtimeSnapshot);
-      const bool overrun = cycleUs > expectedPeriodUs;
-      systemDiagReportLoop(SystemDiagTaskId::kPid, cycleUs, expectedPeriodUs, overrun, notificationCount == 0);
+      reportTiming(false);
       continue;
     }
 
@@ -987,23 +988,17 @@ void taskPidControl(void* parameter) {
     steeringDiagnosticSample(runtimeSnapshot, appliedPwm);
     publishPidRuntimeSnapshot(runtimeSnapshot);
 
-    const int64_t endUs = esp_timer_get_time();
-    const int64_t iterationDurationUs = endUs - iterationStartUs;
-    const uint32_t executionUs = static_cast<uint32_t>(endUs) - nowMicros;
-    steeringDiagnosticTiming(executionUs,
-                             notificationCount != 1 || executionUs > expectedPeriodUs);
+    const uint32_t iterationDurationUs = reportTiming(true);
     if (cfg->log && iterationDurationUs > 4000) {
       if ((nowTicks - lastRuntimeWarningTick) >= runtimeWarningCooldown) {
         String perf;
         perf.reserve(64);
-        perf += "[PID] ciclo tardo ";
+        perf += "[PID] calculo tardo ";
         perf += iterationDurationUs / 1000.0f;
         perf += "ms";
         broadcastIf(true, perf);
         lastRuntimeWarningTick = nowTicks;
       }
     }
-    const bool overrun = cycleUs > expectedPeriodUs;
-    systemDiagReportLoop(SystemDiagTaskId::kPid, cycleUs, expectedPeriodUs, overrun, notificationCount == 0);
   }
 }

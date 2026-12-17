@@ -275,3 +275,35 @@ de base en todo momento. La operación 15 invalida el token y una lectura
 13 con ticket nuevo debe indicar modo 0. Freno, pérdida de avance, sensor
 inválido, límites, pérdida de elegibilidad o reinicio no rearman la sesión.
 El receptor no autentica al emisor. Mantener el canal restringido.
+
+### Operación 12 con RC opcional
+
+La tarea espera hasta 30 ms y puede despertar antes por RC. Sin RC, consumir
+la espera completa es normal. La métrica de ejecución empieza tras esa espera
+y termina tras publicar la muestra. El contador indica ciclos afectados
+por cálculo superior al presupuesto de 30 ms o intervalo entre inicios de
+cálculo >= 60 ms (salto de un período entero). No se cuenta dos veces la
+demora de un cálculo largo al despertar en la vuelta siguiente. El primer
+intervalo no tiene referencia previa. No se modifica el formato UART.
+En sys.rt para PID, overrun aplica el mismo criterio, notifyTimeout no aplica
+y loopUs muestra el intervalo real. Conservar el jitter separado. Los intervalos
+entre 30 y 60 ms pueden ser tardíos aunque no sumen un salto de período.
+El valor histórico 692/692 de 814eda05 contaminado por ausencia de RC no
+permite deducir cuántos períodos se perdieron. Repetir en banco en reposo,
+con captura y descarga. Exigir cero vencimientos nuevos y aumento del p99
+inferior a 1 ms. Conservar la parada y la tracción aislada.
+
+### Sensibilidad al muestreo
+
+Ejecutar python3 tools/tests/pid_interval_replay.py con el directorio
+artifacts/polo-pi-1797392435839/esp32cpp-wvJn2bi4 del banco SALUS.
+Columnas de salida: pista, retardo, período en µs, picos, RMS de error angular
+en grados, recorrido angular por segundo en grados/s. Media de tres registros
+por pista. PI 6/6/0 y planta de modelos.csv. La prueba con picos introduce
+71,895 ms cada 100 ciclos en diez fases distintas. Frecuencia hipotética.
+30,783 ms es una lectura puntual de sys.rt, no la media del Rover.
+Resultados en rectas con dos ciclos de retardo, 4,534 a 4,549 grados/s
+y 4,561 con picos. En curvas, 4,296 a 4,310 y 4,305. Con retardo fijo
+de 60 ms los cambios también son inferiores al 1 %. La reproducción mantiene
+consignas grabadas y cambia el muestreo del PI y la planta. No mide error
+lateral ni realimentación de Nav2. El recorrido angular incluye giros deseados.
