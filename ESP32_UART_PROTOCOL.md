@@ -174,7 +174,8 @@ solicitud AA F1 ocupa 26 bytes y cada respuesta F2 ocupa 25. Tras el marcador, c
 cuerpo se codifica como dos nibbles 0x60..0x6F, alto primero. El cuerpo consta
 de operación 0x10 | opcode, ticket uint16 little-endian, ocho bytes de carga
 y CRC-8 con el algoritmo anterior. La respuesta se encola después de la
-telemetría de control, como máximo una vez cada 250 ms con el TX libre.
+telemetría de control con el TX libre. La separación mínima entre respuestas
+es de 250 ms, o de 100 ms para un ObserveSet aceptado en modo 5.
 
 | Opcode | Operación |
 |---|---|
@@ -261,7 +262,8 @@ siguen pendientes de validación. No usar una imagen con revisión sin verificar
 ### Patrulla explícita en v4
 
 La operación 14 en modo 5 inicia una patrulla sin plazo absoluto. Requiere
-token actual, secuencia 1 y ajuste válido de 128 a 219. El código 255 solo
+token actual, secuencia 1 y ajuste válido de 128 a 219 o armado en pausa
+con 253 o 254 en firmware compatible. El código 255 solo
 pausa una sesión vigente. Una renovación exige la secuencia inmediatamente
 siguiente. Al aceptar 65535 se cambia el token en la respuesta, sumando uno
 módulo 2^32 y saltando el cero. La siguiente secuencia es 1 con el token
@@ -406,3 +408,19 @@ El contador de errores de lectura se consulta con pid.i2c. Se distinguen
 fallos de escritura de registro, finalización de transmisión, respuesta corta,
 byte ausente y palabra fuera de 12 bits. Incluye el autotest de arranque.
 El valor raw de pid.loss por sí solo no permite distinguir estas causas.
+
+### Modo continuo supervisado
+
+El código 253 habilita la recuperación de sensor de 254 y permite distinguir
+una parada normal. Solo se acepta para armar en modo 5 con secuencia 1.
+Una consigna de velocidad cero aislada (máscara 16), antes del vencimiento,
+con ángulo válido y sin pausa por sensor, termina la sesión con modo 0,
+motivo 5 y token sucesor. No reanuda por sí sola. Un límite, bloqueo de
+seguridad, pérdida de enlace o falla de sensor no son una parada normal.
+La Jetson verifica el motivo, token y misión antes de autorizar otra sesión.
+El plazo de 400 ms permanece activo incluso con ajuste 255.
+
+El cliente puede enviar los 7 bytes de movimiento y los 26 de mantenimiento
+juntos. Se validan por separado. La recepción no es atómica. Una respuesta
+no renueva el permiso y el firmware no repite órdenes. Probar con
+`bash tools/test_continuous_patrol.sh /ruta/salus_robot` sin abrir la UART.
