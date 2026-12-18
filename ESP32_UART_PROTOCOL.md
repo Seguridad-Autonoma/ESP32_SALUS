@@ -174,7 +174,8 @@ solicitud AA F1 ocupa 26 bytes y cada respuesta F2 ocupa 25. Tras el marcador, c
 cuerpo se codifica como dos nibbles 0x60..0x6F, alto primero. El cuerpo consta
 de operación 0x10 | opcode, ticket uint16 little-endian, ocho bytes de carga
 y CRC-8 con el algoritmo anterior. La respuesta se encola después de la
-telemetría de control, como máximo una vez cada 250 ms con el TX libre.
+telemetría de control con el TX libre. La separación mínima entre respuestas
+es de 250 ms, o de 100 ms para un ObserveSet aceptado en modo 5.
 
 | Opcode | Operación |
 |---|---|
@@ -261,7 +262,8 @@ siguen pendientes de validación. No usar una imagen con revisión sin verificar
 ### Patrulla explícita en v4
 
 La operación 14 en modo 5 inicia una patrulla sin plazo absoluto. Requiere
-token actual, secuencia 1 y ajuste válido de 128 a 219. El código 255 solo
+token actual, secuencia 1 y ajuste válido de 128 a 219 o armado en pausa
+con 253 o 254 en firmware compatible. El código 255 solo
 pausa una sesión vigente. Una renovación exige la secuencia inmediatamente
 siguiente. Al aceptar 65535 se cambia el token en la respuesta, sumando uno
 módulo 2^32 y saltando el cero. La siguiente secuencia es 1 con el token
@@ -275,3 +277,150 @@ de base en todo momento. La operación 15 invalida el token y una lectura
 13 con ticket nuevo debe indicar modo 0. Freno, pérdida de avance, sensor
 inválido, límites, pérdida de elegibilidad o reinicio no rearman la sesión.
 El receptor no autentica al emisor. Mantener el canal restringido.
+
+### Operación 12 con RC opcional
+
+La tarea espera hasta 30 ms y puede despertar antes por RC. Sin RC, consumir
+la espera completa es normal. La métrica de ejecución empieza tras esa espera
+y termina tras publicar la muestra. El contador indica ciclos afectados
+por cálculo superior al presupuesto de 30 ms o intervalo entre inicios de
+cálculo >= 60 ms (salto de un período entero). No se cuenta dos veces la
+demora de un cálculo largo al despertar en la vuelta siguiente. El primer
+intervalo no tiene referencia previa. No se modifica el formato UART.
+En sys.rt para PID, overrun aplica el mismo criterio, notifyTimeout no aplica
+y loopUs muestra el intervalo real. Conservar el jitter separado. Los intervalos
+entre 30 y 60 ms pueden ser tardíos aunque no sumen un salto de período.
+El valor histórico 692/692 de 814eda05 contaminado por ausencia de RC no
+permite deducir cuántos períodos se perdieron. Repetir en banco en reposo,
+con captura y descarga. Exigir cero vencimientos nuevos y aumento del p99
+inferior a 1 ms. Conservar la parada y la tracción aislada.
+
+### Sensibilidad al muestreo
+
+Ejecutar python3 tools/tests/pid_interval_replay.py con el directorio
+artifacts/polo-pi-1797392435839/esp32cpp-wvJn2bi4 del banco SALUS.
+Columnas de salida: pista, retardo, período en µs, picos, RMS de error angular
+en grados, recorrido angular por segundo en grados/s. Media de tres registros
+por pista. PI 6/6/0 y planta de modelos.csv. La prueba con picos introduce
+71,895 ms cada 100 ciclos en diez fases distintas. Frecuencia hipotética.
+30,783 ms es una lectura puntual de sys.rt, no la media del Rover.
+Resultados en rectas con dos ciclos de retardo, 4,534 a 4,549 grados/s
+y 4,561 con picos. En curvas, 4,296 a 4,310 y 4,305. Con retardo fijo
+de 60 ms los cambios también son inferiores al 1 %. La reproducción mantiene
+consignas grabadas y cambia el muestreo del PI y la planta. No mide error
+lateral ni realimentación de Nav2. El recorrido angular incluye giros deseados.
+
+### Diagnóstico de interrupción de perfil 5
+
+El 17/12/2026, trial955-6lIm en Jetson registró 31 confirmaciones (8,488 s
+entre primera y última). La respuesta 01000474647b6d04 indica solicitud
+rechazada, modo 0 y motivo 4. El token ya cambió. No es el motivo 3 de
+expiración. La excepción del cliente ocurre al decodificar ese rechazo.
+En 95517972 no se conserva qué condición falló. La carrera entre el reloj
+al despertar y la lectura posterior de RX se reproduce en host, sin poder
+atribuirle el episodio real. Ahora se lee el reloj después del snapshot
+en dirección y tracción. No se amplían los límites de 120 ni 400 ms.
+
+En la versión corregida consultar por Telnet de mantenimiento `pid.loss`
+tras un corte. Guarda sólo la última pérdida de elegibilidad en RAM,
+sin cambiar la trama UART. loss_ms es el tiempo desde arranque, age_ticks
+la edad UART en ticks, mode el perfil anterior. flags suma los siguientes bits.
+1 UART no fresca o sin autoridad Pi, 2 tracción deshabilitada, 4 estop,
+8 freno solicitado, 16 velocidad solicitada cero, 32/64 límite izq/der,
+128 salida no finita, 256 calibración, 512 ángulo/error inválido u otro,
+1024 bloqueo RC, 2048 sensor inválido. Si UART no está fresca los campos
+del comando pueden ser antiguos. Cero antes de la primera pérdida.
+Una pausa por plan no cancela la sesión. Una pérdida de elegibilidad sí
+requiere otra activación explícita. Nunca renovar con un token invalidado.
+
+### AS5600 y recuperación en patrulla (v4, 2026-12-17)
+
+ANGLE se lee desde 0x0E en una única petición de dos bytes. Se rechazan
+palabras mayores a 4095 y saltos circulares de al menos 240 cuentas
+(21,09 grados por muestra, umbral provisional para banco). No se enmascara
+el nibble alto. El puente de dirección se detiene y el PID se reinicia ante
+una muestra rechazada. Se requieren tres muestras válidas consecutivas para
+retomar el PID. Un salto persistente respecto de la última referencia aceptada
+puede dejar la dirección inhibida y dispara el bloqueo local descrito abajo.
+Verificar en banco el comportamiento del sistema completo antes de
+autorizar movimiento, incluidos los extremos, el arranque y la pérdida del bus.
+
+Solo el perfil 5 conserva su sesión ante una única anomalía aislada de valor
+con el resto de condiciones válidas. No hay pulsos durante la recuperación.
+Se exige una renovación posterior a las tres muestras válidas, con secuencia
+y token correctos y código distinto de 255. Se reinicia el detector de reposo.
+El modo 5 por sí solo no acredita que se apliquen pulsos. No se modifica
+la ventana de 400 ms. Una segunda anomalía en la sesión, fallo de transporte
+(0xffff), parada, freno, pérdida de habilitación, UART caducada, límites o
+bloqueo RC cancelan la sesión. No se abre otra automáticamente.
+
+En pid.loss, raw es la palabra recibida en el evento del observador.
+2048 indica muestra rechazada, 4096 espera de estabilización y 8192 OTA.
+Los bits de seguridad se combinan. Se conserva el último evento incluso
+si se reanuda. No cambia la trama UART. Emparejar el SHA de ocho dígitos en
+la Jetson únicamente después del despliegue. Pruebas locales con
+`bash tools/test_steering_observer.sh /ruta/salus_robot` y
+`bash tools/tests/ota_guard_regression.sh`. Preparar sin transferencia con
+`python3 tools/jetson_ota.py build`.
+
+#### Bloqueo de tracción por dirección
+
+La tarea de tracción consulta el estado local incluso sin sesión adaptativa.
+Al inicializar los servos ordena freno completo. Exige tres lecturas válidas
+antes de permitir tracción. Una primera muestra rechazada corta el acelerador
+en la siguiente decisión de salida sin reducir la demanda de freno existente.
+Un segundo rechazo en menos de 1000 ms, no recuperar la lectura en 120 ms o
+un intervalo de 120 ms sin muestras tras la primera bloquean la tracción y
+ordenan 100 % de freno. La tarea de tracción evalúa el plazo independientemente
+del PID. Los tiempos no incluyen planificación de la tarea ni respuesta del servo.
+
+El diagnóstico pid.loss incluye interlock (0 arranque, 1 habilitable, 2 espera,
+3 fallo de sensor, 4 muestras caducadas). Los estados 3 y 4 activan ESTOP y
+FAILSAFE en la telemetría, con bit 16384 si el observador registra el bloqueo.
+Son persistentes en RAM hasta reiniciar la placa. Ningún comando UART los
+libera. Para recuperar, detener la misión, mantener parada remota, aislar la
+tracción, corregir el fallo y reiniciar bajo supervisión con parada física
+disponible. Verificar en banco dirección, freno y mando antes de rearmar.
+El bloqueo no sobrevive a una pérdida de alimentación. No detecta un valor
+fijo plausible ni sustituye protección física ante fallo de la tarea de
+tracción o de los actuadores. No se añade tráfico UART.
+
+Simulación local con `python3 tools/tests/steering_interlock_regression.py`.
+Validar en banco desconexión, lectura anómala, inmovilización efectiva,
+recuperación aislada, retención ante órdenes nuevas y arranque con sensor ausente.
+
+#### Opción de pausa por muestra aislada en modo 5
+
+Extensión optativa v4 de ObserveSet. Solo se acepta código 254 en una sesión
+nueva de patrulla con secuencia 1 y token vigente. Arranca en pausa, sin
+pulsos. La versión anterior rechaza este código. Mantener el emparejamiento
+por revisión. Sin esta opción sigue vigente la política anterior para 0xffff.
+
+Con 254, una muestra rechazada con el único indicador 2048 puede suspender
+los pulsos sin perder la sesión. Se conserva el corte del acelerador y del
+puente. Para compensar de nuevo se necesitan las tres muestras del filtro,
+al menos 1000 ms desde la anomalía y una renovación activa válida posterior.
+Las pausas 255 no reanudan. Una segunda falla dentro de 60 s o durante la
+espera cancela la compensación. No cambia el bloqueo de tracción, que tiene
+sus propios umbrales. El vencimiento UART de 400 ms sigue activo en pausa.
+
+El contador de errores de lectura se consulta con pid.i2c. Se distinguen
+fallos de escritura de registro, finalización de transmisión, respuesta corta,
+byte ausente y palabra fuera de 12 bits. Incluye el autotest de arranque.
+El valor raw de pid.loss por sí solo no permite distinguir estas causas.
+
+### Modo continuo supervisado
+
+El código 253 habilita la recuperación de sensor de 254 y permite distinguir
+una parada normal. Solo se acepta para armar en modo 5 con secuencia 1.
+Una consigna de velocidad cero aislada (máscara 16), antes del vencimiento,
+con ángulo válido y sin pausa por sensor, termina la sesión con modo 0,
+motivo 5 y token sucesor. No reanuda por sí sola. Un límite, bloqueo de
+seguridad, pérdida de enlace o falla de sensor no son una parada normal.
+La Jetson verifica el motivo, token y misión antes de autorizar otra sesión.
+El plazo de 400 ms permanece activo incluso con ajuste 255.
+
+El cliente puede enviar los 7 bytes de movimiento y los 26 de mantenimiento
+juntos. Se validan por separado. La recepción no es atómica. Una respuesta
+no renueva el permiso y el firmware no repite órdenes. Probar con
+`bash tools/test_continuous_patrol.sh /ruta/salus_robot` sin abrir la UART.

@@ -1,4 +1,6 @@
 #include "AS5600.h"
+#include "angle_guard.h"
+#include <atomic>
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -137,14 +139,25 @@ uint16_t AS5600::getRawAngle() {
     return i2cRead16(REG_RAW_ANG_MSB, val) ? val : 0xFFFF;
 }
 
+namespace {
+std::atomic<uint32_t> errors[6]{};
+}
+AngleReadStats angleReadStats() {
+    return {errors[1].load(), errors[2].load(), errors[3].load(),
+            errors[4].load(), errors[5].load()};
+}
+
 uint16_t AS5600::getAngle() {
-    uint16_t val;
-    return i2cRead16(REG_ANG_MSB, val) ? val : 0xFFFF;
+    AngleError error;
+    const auto raw = readAngleWord(Wire, _addr, REG_ANG_MSB, &error);
+    if (error != AngleError::None)
+        errors[static_cast<unsigned>(error)].fetch_add(1, std::memory_order_relaxed);
+    return raw;
 }
 
 float AS5600::getAngleDegrees() {
     uint16_t ang = getAngle();
-    if (ang == 0xFFFF) return -1.0f;
+    if (ang > 4095) return -1.0f;
     return (ang * 360.0f) / 4096.0f;
 }
 
@@ -290,106 +303,4 @@ void runAs5600SelfTest(AS5600& sensor, bool log) {
   }
 
   broadcastIf(log, "[AS5600][TEST] Diagnostico completado");
-}
-
-void taskAs5600Monitor(void* parameter) {
-  AS5600MonitorConfig* cfg = static_cast<AS5600MonitorConfig*>(parameter);
-  AS5600* sensor = (cfg != nullptr) ? cfg->sensor : nullptr;
-  const bool log = (cfg != nullptr) ? cfg->log : false;
-  const TickType_t period = (cfg != nullptr && cfg->period > 0) ? cfg->period : pdMS_TO_TICKS(30);
-  const TickType_t logInterval = (cfg != nullptr && cfg->logInterval > 0) ? cfg->logInterval : pdMS_TO_TICKS(500);
-
-  if (sensor == nullptr) {
-    vTaskDelete(nullptr);
-    return;
-  }
-
-  TickType_t lastWake = xTaskGetTickCount();
-  TickType_t lastLog = lastWake - ((logInterval > 0) ? logInterval : 0);
-
-  for (;;) {
-    const TickType_t now = xTaskGetTickCount();
-    const bool shouldLog = log && (logInterval == 0 || (now - lastLog) >= logInterval);
-    const bool connected = sensor->isConnected();
-
-    if (!connected) {
-      if (shouldLog) {
-        broadcastIf(true, "[AS5600][MON] connected=NO (sin respuesta I2C)");
-        lastLog = now;
-      }
-      vTaskDelayUntil(&lastWake, period);
-      continue;
-    }
-
-    const uint8_t status = sensor->getStatus();
-    const uint16_t rawAngle = sensor->getRawAngle();
-    const uint16_t angle = sensor->getAngle();
-
-    if (shouldLog) {
-      const uint16_t magnitude = sensor->getMagnitude();
-
-      String msg;
-      msg.reserve(160);
-      msg += "[AS5600][MON] connected=YES";
-
-      if (status == 0xFF) {
-        msg += " status=ERR magnet=UNKNOWN";
-      } else {
-        msg += " status=0x";
-        msg += String(status, HEX);
-
-        const bool magnetDetected = (status & 0x20) != 0;
-        const bool magnetTooWeak = (status & 0x10) != 0;
-        const bool magnetTooStrong = (status & 0x08) != 0;
-
-        msg += " magnet=";
-        if (!magnetDetected) {
-          msg += "NO";
-        } else {
-          msg += "OK";
-          if (magnetTooWeak) {
-            msg += "-WEAK";
-          }
-          if (magnetTooStrong) {
-            msg += "-STRONG";
-          }
-        }
-
-        msg += " md=";
-        msg += magnetDetected ? "1" : "0";
-        msg += " ml=";
-        msg += magnetTooWeak ? "1" : "0";
-        msg += " mh=";
-        msg += magnetTooStrong ? "1" : "0";
-      }
-
-      if (rawAngle == 0xFFFF) {
-        msg += " raw=ERR";
-      } else {
-        msg += " raw=";
-        msg += String(rawAngle);
-      }
-
-      if (angle == 0xFFFF) {
-        msg += " angle=ERR";
-      } else {
-        const float angleDeg = (angle * 360.0f) / 4096.0f;
-        msg += " angle=";
-        msg += String(angleDeg, 2);
-        msg += "deg";
-      }
-
-      if (magnitude == 0xFFFF) {
-        msg += " mag=ERR";
-      } else {
-        msg += " mag=";
-        msg += String(magnitude);
-      }
-
-      broadcastIf(true, msg);
-      lastLog = now;
-    }
-
-    vTaskDelayUntil(&lastWake, period);
-  }
 }

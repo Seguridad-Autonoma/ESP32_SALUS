@@ -17,6 +17,7 @@ constexpr uint8_t kVersion = 0x10;
 constexpr uint8_t kCapacity = 128;
 constexpr uint8_t kHalf = 64;
 constexpr uint32_t kReplyPeriodMs = 250;
+constexpr uint32_t kPatrolReplyPeriodMs = 100;
 
 enum Operation : uint8_t {
   Status, Arm, Trigger, ReadSample, Disarm, ReadProfile, Trial, Revert, Save, Renew, CaptureProfile, Revision, Timing, ObserveStatus, ObserveSet, ObserveStop
@@ -40,6 +41,7 @@ struct Profile { float kp, ki, kd; };
 static_assert(sizeof(Frame) == 12 && sizeof(Sample) == 8);
 portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 SteeringObserver observer{};
+SteeringLoss lastLoss{};
 std::atomic<bool> observing{false};
 Frame response{};
 Frame previousRequest{};
@@ -281,7 +283,12 @@ bool steeringDiagnosticReplyPending() { return responsePending.load(std::memory_
 bool steeringDiagnosticResponse(uint8_t (&wire)[kSteeringWireSize], uint32_t nowMs) {
   Frame reply;
   portENTER_CRITICAL(&lock);
-  const bool ready = responsePending && nowMs - lastReply >= kReplyPeriodMs;
+  // Only accepted patrol updates get the fast ACK. No change to the
+  // observer deadline, telemetry cadence or the one-slot response queue.
+  const bool patrol = (response.operation & 15) == ObserveSet &&
+                      response.payload[0] == Ok && response.payload[1] == SteeringObserver::Patrol;
+  const bool ready = responsePending &&
+                     nowMs - lastReply >= (patrol ? kPatrolReplyPeriodMs : kReplyPeriodMs);
   if (ready) {
     lastReply = nowMs;
     reply = response;
@@ -438,7 +445,15 @@ void steeringDiagnosticTiming(uint32_t executionUs, bool deadlineMissed) {
 
 bool steeringObserverPending() { return observing.load(std::memory_order_relaxed); }
 
-int8_t steeringObserve(bool eligible, float angle, float error, int8_t pwm, uint32_t nowMs) {
+SteeringLoss steeringLastLoss() {
+  portENTER_CRITICAL(&lock);
+  const SteeringLoss copy = lastLoss;
+  portEXIT_CRITICAL(&lock);
+  return copy;
+}
+
+int8_t steeringObserve(bool eligible, float angle, float error, int8_t pwm, uint32_t nowMs,
+                       uint16_t flags, uint32_t ageTicks, uint16_t raw) {
   eligible = eligible && angle >= 0 && angle < 360 && error >= -180 && error <= 180;
   const int16_t centered = eligible ? lroundf((angle - 180) * 100) : 0;
   const int16_t diff = eligible ? lroundf(error * 100) : 0;
@@ -446,7 +461,18 @@ int8_t steeringObserve(bool eligible, float angle, float error, int8_t pwm, uint
   portENTER_CRITICAL(&lock);
   if (observer.mode) {
     if (eligible) observer.observe(centered, diff, pwm, nowMs);
-    else observer.stop(SteeringObserver::Ineligible);
+    else if (flags == 4096 && observer.sensorHold) {
+      observer.expire(nowMs);  // settling never renews the lease
+    } else {
+      lastLoss = {nowMs, ageTicks, uint16_t(flags ? flags : 512), observer.mode, raw};
+      if (flags == 2048 && (raw != 0xffff || observer.recoverSensor)) observer.sensorFault(nowMs);
+      else if (observer.continuous && !observer.sensorHold && flags == 16 &&
+               angle >= 0 && angle < 360 && error >= -180 && error <= 180) {
+        // Zero speed alone: terminate now, never renew an expired token.
+        observer.expire(nowMs);
+        if (observer.mode) observer.stop(SteeringObserver::NormalStop);
+      } else observer.stop(SteeringObserver::Ineligible);
+    }
     if (observer.actuating()) result = observer.proposed;
     observing.store(observer.mode != 0, std::memory_order_relaxed);
   }

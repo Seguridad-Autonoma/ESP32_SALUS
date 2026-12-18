@@ -1,3 +1,4 @@
+#include "ota_guard.h"
 #include "steering_diagnostics.h"
 #include "pi_comms.h"
 
@@ -744,7 +745,7 @@ void taskPiCommsRx(void* parameter) {
           if ((byte & 0xf0) == 0x60) {
             diagnostic[diagnosticIndex++] = byte;
             if (diagnosticIndex == kSteeringWireSize) {
-              steeringDiagnosticRequest(diagnostic, millis());
+              if (!otaGuard::active()) steeringDiagnosticRequest(diagnostic, millis());
               diagnosticIndex = 0;
             }
             continue;
@@ -890,7 +891,8 @@ void taskPiCommsTx(void* parameter) {
         std::memcpy(combined + kTxFrameSize, diagnosticResponse, kSteeringWireSize);
         uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(combined), sizeof(combined));
       } else {
-        uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(frame), sizeof(frame));
+        const int sent = uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(frame), sizeof(frame));
+        if (otaGuard::active()) otaGuard::pulse(otaGuard::Signal::Telemetry, sent == static_cast<int>(sizeof(frame)));
       }
       const TickType_t nowTick = xTaskGetTickCount();
       const uint32_t txTimestampUs = micros();

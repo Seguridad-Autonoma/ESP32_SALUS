@@ -30,6 +30,11 @@ def main():
     source = (ROOT / 'src/pi_comms.cpp').read_text()
     stubs = r'''
 #include <cassert>
+namespace otaGuard {
+enum class Signal { Telemetry };
+bool active() { return false; }
+void pulse(Signal, bool) { assert(false); }
+}
 #include <cstdint>
 #include <cstddef>
 #include <vector>

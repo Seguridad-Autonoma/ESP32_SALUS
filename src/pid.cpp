@@ -1,3 +1,6 @@
+#include "uart_snapshot_age.h"
+#include "pid_timing.h"
+#include "ota_guard.h"
 #include "steering_diagnostics.h"
 #include "pid.h"
 
@@ -9,6 +12,7 @@
 #include <esp_timer.h>
 
 #include "AS5600.h"
+#include "steering_interlock.h"
 #include "fs_ia6.h"
 #include "h_bridge.h"
 #include "ota_telnet.h"
@@ -638,10 +642,10 @@ void taskPidControl(void* parameter) {
 
   if (cfg->autoInitBridge) {
     init_h_bridge();
-    enable_bridge_h();
+    if (!otaGuard::active()) enable_bridge_h();
   }
 
-  bool bridgeEnabled = cfg->autoInitBridge;
+  bool bridgeEnabled = cfg->autoInitBridge && !otaGuard::active();
   uint32_t lastMicros = micros();
   bool leftLimitLatched = false;
   bool rightLimitLatched = false;
@@ -655,7 +659,6 @@ void taskPidControl(void* parameter) {
   const TickType_t runtimeWarningCooldown = pdMS_TO_TICKS(1000);
   TickType_t lastDtWarningTick = 0;
   TickType_t lastRuntimeWarningTick = 0;
-  int64_t lastIterationStartUs = esp_timer_get_time();
 
   portENTER_CRITICAL(&g_pidMux);
   g_pidRuntimeSnapshot = PidRuntimeSnapshot{};
@@ -670,17 +673,20 @@ void taskPidControl(void* parameter) {
   int rcNeutralSampleCount = 0;
   int rcSteeringNeutralOffset = 0;
 
+  PidTiming timing;
+  AngleGuard angleGuard;
   for (;;) {
-    const int64_t iterationStartUs = esp_timer_get_time();
-    uint32_t cycleUs = 0;
-    if (iterationStartUs > lastIterationStartUs) {
-      cycleUs = static_cast<uint32_t>(iterationStartUs - lastIterationStartUs);
-    }
-    lastIterationStartUs = iterationStartUs;
-    const uint32_t notificationCount = ulTaskNotifyTake(pdTRUE, period);
-    (void)notificationCount;
-
+    // RC is optional. Its notifications are not the PID clock.
+    ulTaskNotifyTake(pdTRUE, period);
     const uint32_t nowMicros = micros();
+    const uint32_t cycleUs = nowMicros - lastMicros;
+    const auto reportTiming = [&](bool sample) {
+      const uint32_t executionUs = micros() - nowMicros;
+      const bool missed = timing.missed(cycleUs, executionUs, expectedPeriodUs);
+      if (sample) steeringDiagnosticTiming(executionUs, missed);
+      systemDiagReportLoop(SystemDiagTaskId::kPid, cycleUs, expectedPeriodUs, missed, false);
+      return executionUs;
+    };
     float dtSeconds = computeDtSeconds(lastMicros, nowMicros);
     lastMicros = nowMicros;
 
@@ -703,7 +709,7 @@ void taskPidControl(void* parameter) {
       }
     }
 
-    if (!calibration.active && steeringCalibrationConsumeRequest()) {
+    if (!otaGuard::active() && !calibration.active && steeringCalibrationConsumeRequest()) {
       startCalibrationSession(calibration, nowTicks, cfg->controller, bridgeEnabled);
     }
 
@@ -761,15 +767,9 @@ void taskPidControl(void* parameter) {
     }
 
     PiCommsRxSnapshot piSnapshot{};
-    const bool piDriverReady = piCommsGetRxSnapshot(piSnapshot);
     TickType_t piAgeTicks = 0;
-    bool piAgeValid = false;
-    if (piSnapshot.lastFrameTick != 0) {
-      piAgeTicks = nowTicks - piSnapshot.lastFrameTick;
-      piAgeValid = true;
-    }
-    const bool piFresh =
-        piDriverReady && piSnapshot.hasFrame && piAgeValid && piAgeTicks <= kPiSnapshotFreshTicks;
+    const bool piFresh = readFreshUart(piSnapshot, piAgeTicks, kPiSnapshotFreshTicks,
+                                      piCommsGetRxSnapshot, [] { return xTaskGetTickCount(); });
 
     int steeringCommand = rcSteeringCorrected;
     bool steeringFromPi = false;
@@ -784,7 +784,12 @@ void taskPidControl(void* parameter) {
         steeringCommand,
         steeringFromPi ? kPiSteeringCommandDeadbandPercent : kRcSteeringCommandDeadbandPercent);
 
-    const float measuredDeg = cfg->sensor->getAngleDegrees();
+    const uint16_t rawAngle = cfg->sensor->getAngle();
+    const auto angleState = angleGuard.sample(rawAngle);
+    reportSteeringSample(angleState);
+    const bool steeringTrip = SteeringInterlock::tripped(steeringHealth());
+    const float measuredDeg = angleState == AngleGuard::Good ?
+        rawAngle * (360.0f / 4096.0f) : -1.0f;
 
     const bool limitLeftActive = bridge_limit_left_active();
     const bool limitRightActive = bridge_limit_right_active();
@@ -805,24 +810,33 @@ void taskPidControl(void* parameter) {
 
     const bool shouldLog = cfg->log && (logInterval == 0 || (nowTicks - lastLog) >= logInterval);
 
+    if (otaGuard::active()) {
+      if (steeringObserverPending()) steeringObserve(false, 0, 0, 0, millis(), 8192, piAgeTicks);
+      bridge_stop();
+      cfg->controller->reset();
+      publishPidRuntimeSnapshot(runtimeSnapshot);
+      reportTiming(false);
+      otaGuard::pulse(otaGuard::Signal::Steering, !steeringTrip && runtimeSnapshot.sensorValid &&
+                      isfinite(measuredDeg) && !calibration.active && !(limitLeftActive && limitRightActive));
+      continue;
+    }
+
     if (calibration.active) {
-      if (steeringObserverPending()) steeringObserve(false, 0, 0, 0, millis());
+      if (steeringObserverPending()) steeringObserve(false, 0, 0, 0, millis(), 256, piAgeTicks);
       if (steeringDiagnosticProfilePending())
         steeringDiagnosticTick(*cfg->controller, false, false, 0.0f, millis());
       if (rcSafetyLockActive) {
         stopCalibrationSession(calibration, cfg->controller);
         bridge_stop();
         publishPidRuntimeSnapshot(runtimeSnapshot);
-        const bool overrun = cycleUs > expectedPeriodUs;
-        systemDiagReportLoop(SystemDiagTaskId::kPid, cycleUs, expectedPeriodUs, overrun, notificationCount == 0);
+        reportTiming(false);
         continue;
       }
       emitCalibrationDebug(calibration, nowTicks, measuredDeg, limitLeftActive, limitRightActive);
       runtimeSnapshot.calibrationActive =
           processCalibrationStep(calibration, cfg, nowTicks, measuredDeg, limitLeftActive, limitRightActive);
       publishPidRuntimeSnapshot(runtimeSnapshot);
-      const bool overrun = cycleUs > expectedPeriodUs;
-      systemDiagReportLoop(SystemDiagTaskId::kPid, cycleUs, expectedPeriodUs, overrun, notificationCount == 0);
+      reportTiming(false);
       continue;
     }
 
@@ -839,6 +853,11 @@ void taskPidControl(void* parameter) {
                              measuredDeg >= 0.0f ? computeAngleError(targetDeg, measuredDeg) : 0.0f,
                              millis());
     }
+    const uint16_t safetyLoss = ((!steeringFromPi || !piFresh) ? 1 : 0) |
+        (!piSnapshot.driveEnabled ? 2 : 0) | (piSnapshot.estop ? 4 : 0) |
+        (piSnapshot.brake ? 8 : 0) | (!piSnapshot.speedCmdCentiMps ? 16 : 0) |
+        (limitLeftActive ? 32 : 0) | (limitRightActive ? 64 : 0) |
+        (rcSafetyLockActive ? 1024 : 0) | (steeringTrip ? 16384 : 0);
     bool skipControl = false;
     if (rcSafetyLockActive) {
       cfg->controller->reset();
@@ -879,12 +898,10 @@ void taskPidControl(void* parameter) {
       }
 
       if (steeringObserverPending()) {
-        const bool eligible = steeringFromPi && piFresh && piSnapshot.driveEnabled &&
-                              !piSnapshot.estop && !piSnapshot.brake && piSnapshot.speedCmdCentiMps > 0 &&
-                              !limitLeftActive && !limitRightActive && isfinite(outputPercent);
-        const int8_t boost = steeringObserve(eligible, measuredDeg, errorDeg,
-                                             eligible ? static_cast<int8_t>(outputPercent) : 0,
-                                             millis());
+        const uint16_t loss = safetyLoss | (!isfinite(outputPercent) ? 128 : 0);
+        const int8_t boost = steeringObserve(!loss, measuredDeg, errorDeg,
+                                             loss ? 0 : static_cast<int8_t>(outputPercent),
+                                             millis(), loss, piAgeTicks);
         if (boost && boost * outputPercent >= 0 &&
             !(neutralCommand && fabsf(errorDeg) <= kNeutralHoldErrorDeg)) {
           outputPercent = boost;
@@ -950,7 +967,7 @@ void taskPidControl(void* parameter) {
           msg += steeringCommandRaw;
         }
         msg += steeringFromPi ? " (PI" : " (RC";
-        if (steeringFromPi && piAgeValid) {
+        if (steeringFromPi) {
           msg += " ageMs=";
           msg += static_cast<int>(piAgeTicks * portTICK_PERIOD_MS);
         }
@@ -971,29 +988,28 @@ void taskPidControl(void* parameter) {
       }
     }
 
-    if (skipControl && steeringObserverPending()) steeringObserve(false, 0, 0, 0, millis());
+    if (skipControl && steeringObserverPending()) {
+      steeringObserve(false, 0, 0, 0, millis(),
+                      safetyLoss | (angleState == AngleGuard::Fault ? 2048 :
+                                    angleState == AngleGuard::Settling ? 4096 : 0),
+                      piAgeTicks, rawAngle);
+    }
     runtimeSnapshot.errorDeg = errorDeg;
     runtimeSnapshot.outputPercent = outputPercent;
     steeringDiagnosticSample(runtimeSnapshot, appliedPwm);
     publishPidRuntimeSnapshot(runtimeSnapshot);
 
-    const int64_t endUs = esp_timer_get_time();
-    const int64_t iterationDurationUs = endUs - iterationStartUs;
-    const uint32_t executionUs = static_cast<uint32_t>(endUs) - nowMicros;
-    steeringDiagnosticTiming(executionUs,
-                             notificationCount != 1 || executionUs > expectedPeriodUs);
+    const uint32_t iterationDurationUs = reportTiming(true);
     if (cfg->log && iterationDurationUs > 4000) {
       if ((nowTicks - lastRuntimeWarningTick) >= runtimeWarningCooldown) {
         String perf;
         perf.reserve(64);
-        perf += "[PID] ciclo tardo ";
+        perf += "[PID] calculo tardo ";
         perf += iterationDurationUs / 1000.0f;
         perf += "ms";
         broadcastIf(true, perf);
         lastRuntimeWarningTick = nowTicks;
       }
     }
-    const bool overrun = cycleUs > expectedPeriodUs;
-    systemDiagReportLoop(SystemDiagTaskId::kPid, cycleUs, expectedPeriodUs, overrun, notificationCount == 0);
   }
 }

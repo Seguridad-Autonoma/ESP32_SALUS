@@ -1,0 +1,146 @@
+"""Mantenimiento de ESP32_SALUS por el AP de rescate y SSH."""
+import base64
+import hashlib
+import json
+from pathlib import Path
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+AP = "192.168.4.1"
+DEV = "wlP1p1s0"
+ETH = "enP8p1s0"
+
+
+def probe(ip):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.bind((ip, 0))
+        udp.connect((AP, 3232))
+        udp.settimeout(3)
+        # No TCP listener, no payload. Updater also rejects size zero.
+        udp.send(b"0 0 0 " + b"0" * 32 + b"\n")
+        try:
+            reply = udp.recv(128)
+        finally:
+            # Invalid command resets WAITAUTH and is ignored in IDLE.
+            udp.send(b"999\n")
+        if not re.fullmatch(rb"AUTH [a-fA-F0-9]{32}", reply):
+            raise RuntimeError("Respuesta OTA inesperada, se cancela la prueba")
+        print("ArduinoOTA UDP 3232 respondió AUTH. Desafío cancelado.")
+
+
+def authenticate(ip, password):
+    # One credential check. No image, no TCP listener. Arduino Update rejects
+    # size 0 at begin(), before selecting a slot. Expect OTA_BEGIN_ERROR.
+    if not password:
+        raise ValueError("Falta contraseña OTA")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.bind((ip, 0))
+        udp.connect((AP, 3232))
+        udp.settimeout(3)
+        udp.send(b"0 0 0 " + b"0" * 32 + b"\n")
+        try:
+            m = re.fullmatch(rb"AUTH ([a-fA-F0-9]{32})", udp.recv(128))
+            if not m:
+                raise RuntimeError("Desafío OTA ausente")
+            nonce = secrets.token_hex(16).encode()
+            key = hashlib.md5(password.encode()).hexdigest().encode()
+            answer = hashlib.md5(b":".join([key, m[1], nonce])).hexdigest().encode()
+            udp.send(b"200 " + nonce + b" " + answer + b"\n")
+            reply = udp.recv(128)
+        except Exception:
+            udp.send(b"999\n")
+            raise
+        if reply != b"OK":
+            raise RuntimeError("La ESP32 no confirmó la credencial OTA")
+        print("Autenticación OTA OK. Tamaño y puerto TCP cero.")
+    time.sleep(1)
+    probe(ip)
+
+
+def check_network():
+    def route(target):
+        return json.loads(subprocess.check_output(["ip", "-j", "route", "get", target]))[0]
+
+    if route("1.1.1.1")["dev"] != ETH:
+        raise RuntimeError("Internet no sale por Ethernet")
+    subprocess.run(["curl", "-fsS", "--max-time", "6", "-o", "/dev/null",
+                    "https://example.com"], check=True)
+    print("HTTPS y ruta Ethernet OK")
+    return route(AP)
+
+
+def upload(data, ip):
+    image = base64.b64decode(data["image"], validate=True)
+    if hashlib.sha256(image).hexdigest() != data["sha256"]:
+        raise RuntimeError("SHA-256 incorrecto")
+    with tempfile.TemporaryDirectory() as tmp:
+        firmware = Path(tmp, "firmware.bin")
+        firmware.write_bytes(image)
+        tool = Path(tmp, "espota.py")
+        tool.write_text(data["tool"])
+        import runpy
+        ota = runpy.run_path(str(tool), init_globals={"TIMEOUT": 3})
+        if ota["serve"](AP, ip, 3232, 3233, data["auth"], str(firmware)):
+            raise RuntimeError("Falló espota. Revisar el estado de la placa antes de reintentar")
+    print("espota informó éxito. Verificar reinicio, versión y telemetría antes de operar.")
+
+
+def remote():
+    data = json.load(sys.stdin)
+    mode = data["mode"]
+    name = "salus-test-" + secrets.token_hex(6)
+
+    def root(*args, extra=""):
+        subprocess.run(["sudo", "-k", "-S", "-p", "", *args],
+                       input=data["sudo"] + "\n" + extra, text=True, check=True)
+
+    state = subprocess.check_output(["nmcli", "-g", "GENERAL.STATE", "dev", "show", DEV])
+    if state.split()[0] != b"30" or check_network()["dev"] != ETH:
+        raise RuntimeError("Wi-Fi ocupado o ruta previa a la ESP32 inesperada")
+    root("nmcli", "con", "add", "save", "no", "type", "wifi", "ifname", DEV,
+         "con-name", name, "ssid", "esp32-salus", "connection.autoconnect", "no",
+         "wifi-sec.key-mgmt", "wpa-psk", "ipv4.method", "auto",
+         "ipv4.never-default", "yes", "ipv4.ignore-auto-dns", "yes",
+         "ipv4.ignore-auto-routes", "yes", "ipv6.method", "disabled")
+    try:
+        seconds = 600 if mode == "flash" else 60
+        root("systemd-run", "--unit=" + name, f"--on-active={seconds}s",
+             "--timer-property=AccuracySec=1s", "/usr/bin/nmcli", "con", "delete", name)
+        subprocess.run(["systemctl", "is-active", name + ".timer"], check=True)
+        root("nmcli", "-w", "18", "con", "up", name, "passwd-file", "/dev/stdin",
+             extra="802-11-wireless-security.psk:" + data["wifi"] + "\n")
+        route = check_network()
+        if route["dev"] != DEV or "gateway" in route:
+            raise RuntimeError("Falta ruta directa por Wi-Fi")
+        ip = route["prefsrc"]
+        print(f"{ip} -> {AP} por {DEV}")
+        if mode == "probe":
+            probe(ip)
+        elif mode == "auth":
+            authenticate(ip, data["auth"])
+        elif mode == "flash":
+            probe(ip)
+            time.sleep(1)
+            upload(data, ip)
+        elif mode == "connect":
+            print("Conexión temporal disponible desde otra sesión SSH")
+            while subprocess.call(["systemctl", "is-active", "--quiet", name + ".timer"]) == 0:
+                time.sleep(1)
+            time.sleep(2)
+    finally:
+        profiles = subprocess.check_output(["nmcli", "-g", "NAME", "con", "show"], text=True)
+        if name in profiles.splitlines():
+            root("nmcli", "con", "delete", name)
+        subprocess.run(["sudo", "-k", "-S", "-p", "", "systemctl", "stop", name + ".timer"],
+                       input=data["sudo"] + "\n", text=True, stderr=subprocess.DEVNULL)
+        if check_network()["dev"] != ETH:
+            raise RuntimeError("Verificar la ruta tras desconectar")
+
+
+if __name__ == "__main__":
+    remote()

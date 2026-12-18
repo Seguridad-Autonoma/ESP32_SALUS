@@ -22,7 +22,7 @@ reversa. La validación física y la carga del firmware están pendientes.
 2. Se configuran los limites del controlador PID (`PidController::setTunings`, `setOutputLimits`, `setIntegralLimits`, `reset`).
 3. Se configura la entrada RC PPM en GPIO16 y se habilita el lector RMT que captura el frame completo del receptor.
 4. Se crean las tareas FreeRTOS usando `startTaskPinned` (`src/freertos_utils.cpp`), pasando los `*_TaskConfig` con parametros de periodo, logging y auto-inicializacion de hardware.
-5. Se ejecuta un autotest del AS5600 (`runAs5600SelfTest`) y se lanza `taskAs5600Monitor`.
+5. Se ejecuta el autotest del AS5600 antes de iniciar el único lector periódico, el PID.
 6. La tarea Arduino `loop()` queda como supervisor ligero y solo cede CPU con `vTaskDelay(50 ms)`.
 
 ## Salida de reversa
@@ -69,7 +69,6 @@ Troubleshooting OTA rapido:
 |---------------------------|--------------------------|----------------------|------|--------|---------------------------------------------|--------------------------|----------------------|
 | `taskOtaTelnet`          | `src/ota_telnet.cpp`     | 8192 (~8 KB)         | 3    | 0      | 20 ms periodica (`vTaskDelayUntil`)         | Siempre                  | Ejecuta `ArduinoOTA.handle()` y heartbeat Telnet cada 5 s si se habilita. |
 | `taskRcSampler`          | `src/fs_ia6.cpp`         | 2048 (~2 KB)         | 4    | 1      | Notificacin RMT (timeout 10 ms)            | Siempre                  | Usa RMT para decodificar PPM en GPIO16, actualiza `RcSharedState` y despierta consumidores. |
-| `taskAs5600Monitor`      | `src/AS5600.cpp`         | 3072 (~3 KB)         | 1    | 1      | 30 ms periodica, log cada 500 ms            | Siempre                  | Mide estado del AS5600 y opcionalmente reporta estado de iman y angulo. |
 | `taskPidControl`         | `src/pid.cpp`            | 4096 (~4 KB)         | 4    | 0      | Notificacin RC (timeout 30 ms)             | `debug::kEnablePidTask` (true) | Cierra el lazo PID, incluye estado de calibracion y protege limites via finales de carrera. |
 | `taskQuadDriveControl`   | `src/quad_functions.cpp` | 4096 (~4 KB)         | 4    | 1      | Notificacin RC (timeout 30 ms)             | `debug::kEnableDriveTask` (true) | Lazo de velocidad (m/s) con Hall, actualiza LEDC y mezcla freno Pi/overspeed. |
 | `taskRcMonitor`          | `src/fs_ia6.cpp`         | 2048 (~2 KB)         | 1    | 1      | 100 ms periodica (`vTaskDelay`)              | `debug::kEnableRcTask` (false) | Solo loguea el snapshot compartido; ideal para calibracion. |
@@ -101,11 +100,8 @@ Troubleshooting OTA rapido:
 - Logging: con `debug::kLogRc` envia un resumen cada 500 ms solamente cuando hay lecturas recientes, evitando ruido cuando el receptor esta desconectado.
 - Consumo: otras tareas obtienen el snapshot con `rcGetStateCopy` y dependen de las notificaciones para reaccionar con latencia baja sin saturar la CPU.
 
-### `taskAs5600Monitor` (src/AS5600.cpp)
-- Configuracion: `AS5600MonitorConfig` comparte puntero al sensor, flag de log, periodo (30 ms) y `logInterval` (500 ms).
-- Bucle: verifica conectividad I2C (`isConnected`), lee STATUS, RAW_ANGLE, ANGLE y MAGNITUDE. Solo cuando `logInterval` expira construye un mensaje detallado.
-- Seguridad: si el sensor no responde, no se destruye la tarea; simplemente reporta desconexion y reintenta en el siguiente ciclo.
-- Disparador: temporizado via `vTaskDelayUntil`. No emplea interrupciones I2C ni callbacks.
+### Lectura del AS5600
+El PID lee ANGLE en una petición de dos bytes. El monitor auxiliar se retiró para evitar que otra tarea consumiera el búfer de Wire. Consultar `pid.i2c` y `pid.loss` sin iniciar transacciones adicionales del sensor.
 
 ### Batería medida por el BMS externo
 - La ESP32 ya no inicializa ni lee el ADC de GPIO34 y no crea una tarea de batería.
@@ -239,7 +235,6 @@ Troubleshooting OTA rapido:
 
 - `OTA_PERIOD` = 20 ms
 - `RC_SAMPLER_PERIOD` = 10 ms; `RC_MONITOR_PERIOD` = 100 ms
-- `AS5600_PERIOD` = 30 ms; `AS5600_LOG_INTERVAL` = 500 ms
 - `PID_PERIOD` = 30 ms; `PID_LOG_INTERVAL` = 200 ms
 - `THROTTLE_PERIOD` = 30 ms (Drive)
 
@@ -264,7 +259,7 @@ Estos valores se inyectan en los `*_TaskConfig` y definen la cadencia con la que
 
 - Activa `debug::kLogPid` y `debug::kLogDrive` cuando necesites validar el lazo y el acelerador; desactivalos para vuelo normal.
 - Para diagnosticar el RC usa `rc.raw` antes de tocar control. Los detalles de interpretacion estan en [KNOWN_BUGS.md](KNOWN_BUGS.md).
-- Si `taskAs5600Monitor` reporta `connected=NO`, revisa VCC, GND y pull-ups del bus I2C antes de habilitar el PID.
+- Si aumentan los errores de `pid.i2c`, revisar alimentación, cableado y pull-ups del AS5600 en banco.
 - Antes de usar el PID, puedes habilitar temporalmente `taskRcMonitor` para asegurarte de que los pulsos del receptor lleguen dentro del rango esperado.
 - No ejecutes `taskBridgeTest` mientras el PID este activo; ambas tareas usan el puente H sin mutex y se interferirian mutuamente.
 

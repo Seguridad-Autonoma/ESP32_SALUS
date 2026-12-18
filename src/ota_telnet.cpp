@@ -1,3 +1,7 @@
+#include "steering_diagnostics.h"
+#include "steering_interlock.h"
+#include "AS5600.h"
+#include "ota_guard.h"
 #include "ota_telnet.h"
 
 #include <WiFi.h>
@@ -51,7 +55,7 @@
 #endif
 
 #ifndef OTA_PASSWORD
-#define OTA_PASSWORD "ota1234"
+#define OTA_PASSWORD ""
 #endif
 
 #ifndef WIFI_STA_CONNECT_TIMEOUT_MS
@@ -231,7 +235,8 @@ void reconnectStaIfDue(TickType_t now) {
 }
 
 void startRescueAp(TickType_t now) {
-  if (!g_rescueApActive) {
+  if (!g_rescueApActive || !isValidIp(WiFi.softAPIP())) {
+    g_rescueApActive = false;
     WiFi.mode(WIFI_AP_STA);
     WiFi.setHostname(OTA_HOSTNAME);
     const bool apStarted = (strlen(WIFI_AP_PASS) == 0) ? WiFi.softAP(WIFI_AP_SSID)
@@ -241,7 +246,7 @@ void startRescueAp(TickType_t now) {
       g_rescueApActivationCount++;
     }
   }
-  reconnectStaIfDue(now);
+  if (!otaGuard::recovering()) reconnectStaIfDue(now);
   refreshNetworkState();
 }
 
@@ -258,6 +263,10 @@ void stopRescueAp() {
 }
 
 void superviseWifi(TickType_t now) {
+  if (otaGuard::recovering()) {
+    startRescueAp(now);
+    return;
+  }
   const bool healthy = isStaHealthy();
   if (healthy) {
     g_wifiFailureSinceTick = 0;
@@ -3111,6 +3120,25 @@ void handleTelnetCommand(String line) {
     return;
   }
 
+  if (parsed.command == "ota.status" || otaGuard::active()) {
+    sendTelnet(String("[OTA] ") + otaGuard::status() +
+               (otaGuard::active() ? " motion=inhibited" : " motion=normal-policy") +
+               (otaGuard::acceptsUpload() && strlen(OTA_PASSWORD) ? " upload=enabled" : " upload=blocked"));
+    return;
+  }
+  if (parsed.command == "pid.i2c") {
+    const auto stats = angleReadStats();
+    sendTelnet(String("[PID] write=") + stats.write + " address=" + stats.address +
+               " short=" + stats.shortRead + " missing=" + stats.missingByte +
+               " invalid=" + stats.invalidWord);
+    return;
+  }
+  if (parsed.command == "pid.loss") {
+    const auto loss = steeringLastLoss();
+    sendTelnet(String("[PID] loss_ms=") + loss.timeMs + " age_ticks=" + loss.ageTicks +
+               " flags=" + loss.flags + " mode=" + int(loss.mode) + " raw=" + loss.raw + " interlock=" + int(steeringHealth()));
+    return;
+  }
   // Orden fijo de dispatch para preservar compatibilidad de comandos.
   if (handleSessionCommand(parsed.command, parsed.args) || handleSteerCommand(parsed.command, parsed.args) ||
       handlePidCommand(parsed.command, parsed.args) ||
@@ -3190,6 +3218,10 @@ void InicializaWiFi() {
   g_wifiMulti.addAP(WIFI_STA_SSID, WIFI_STA_PASS);
   if (strlen(WIFI_STA_SSID_2) > 0) {
     g_wifiMulti.addAP(WIFI_STA_SSID_2, WIFI_STA_PASS_2);
+  }
+  if (otaGuard::recovering()) {
+    startRescueAp(xTaskGetTickCount());
+    return;
   }
   (void)g_wifiMulti.run(static_cast<uint32_t>(WIFI_STA_CONNECT_TIMEOUT_MS));
 
@@ -3273,6 +3305,16 @@ void broadcastIf(bool enabled, const String& message) {
   telnetIf(enabled, message);
 }
 
+void serviceOta() {
+  if (otaGuard::mode.load() == otaGuard::Mode::Trial) {
+    const bool ap = g_rescueApActive && isValidIp(WiFi.softAPIP());
+    const bool sta = WiFi.status() == WL_CONNECTED && isValidIp(WiFi.localIP());
+    otaGuard::pulse(otaGuard::Signal::Network, ap || sta);
+  } else if (strlen(OTA_PASSWORD)) {
+    otaGuard::service(ArduinoOTA);
+  }
+}
+
 void taskOtaTelnet(void* parameter) {
   OtaTelnetTaskConfig* config = static_cast<OtaTelnetTaskConfig*>(parameter);
   g_otaTaskHandleRuntime = xTaskGetCurrentTaskHandle();
@@ -3291,7 +3333,7 @@ void taskOtaTelnet(void* parameter) {
       cycleUs = static_cast<uint32_t>(iterationStartUs - lastIterationStartUs);
     }
     lastIterationStartUs = iterationStartUs;
-    ArduinoOTA.handle();
+    serviceOta();
     handleTelnetClient();
     processTelnetInput();
     drainTelnetLogQueue(kTelnetDrainMaxMessagesPerCycle);
