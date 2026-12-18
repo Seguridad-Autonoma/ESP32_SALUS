@@ -49,6 +49,8 @@ bool knownRequest = false;
 std::atomic<bool> responsePending{false};
 uint32_t lastReply = 0;
 Sample ring[kCapacity]{};
+uint32_t sampleStartUs[kCapacity]{};
+int16_t requestedCentiPct[kCapacity]{};
 Capture capture = Off;
 std::atomic<bool> captureWork{false};
 std::atomic<bool> profileWork{false};
@@ -62,6 +64,8 @@ int lastCommand = 0;
 std::atomic<uint32_t> cycle{0};
 bool manualTrigger = false;
 Profile active{}, baseline{}, captured{}, candidate{};
+Profile absolute{}, stored{};
+bool absoluteReady = false;
 bool candidateReady = false;
 bool loadSavedPending = false;
 bool saving = false;
@@ -74,6 +78,7 @@ uint8_t coefficient = 0;
 int8_t percent = 0;
 int8_t integralPercent = 0;
 constexpr uint8_t kPairTrial = 2;
+constexpr uint8_t kAbsolute = 3, kCommit = 4, kFactory = 5;
 uint32_t deadline = 0;
 uint32_t renewal = 0;
 uint8_t profileResult = Unavailable;
@@ -159,12 +164,25 @@ void steeringDiagnosticRequest(const uint8_t (&wire)[kSteeringWireSize], uint32_
       else manualTrigger = true;
       break;
     case ReadSample: {
-      const uint8_t index = req.payload[0];
+      const uint8_t index = req.payload[0] & 127;
+      const bool detail = req.payload[0] >= 128;
+      if (detail && (req.payload[1] != 'D' || req.payload[2] != 'T')) {
+        out[7] = 0x80;
+        break;
+      }
       if (capture != Frozen || index >= count) {
         out[7] = 0x80;
         break;
       }
-      const auto& s = ring[(head + kCapacity - count + index) % kCapacity];
+      const auto at = (head + kCapacity - count + index) % kCapacity;
+      const auto& s = ring[at];
+      if (detail) {
+        put16(out, s.cycle);
+        put16(out + 2, sampleStartUs[at]);
+        put16(out + 4, sampleStartUs[at] >> 16);
+        put16(out + 6, static_cast<uint16_t>(requestedCentiPct[at]));
+        break;
+      }
       put16(out, s.cycle);
       put16(out + 2, s.target);
       put16(out + 4, s.measured);
@@ -180,11 +198,43 @@ void steeringDiagnosticRequest(const uint8_t (&wire)[kSteeringWireSize], uint32_
     case ReadProfile:
       if (!initialized) out[0] = Unavailable;
       else {
-        encodeProfile(out, active);
-        out[7] = trial;
+        const bool nv = req.payload[0] == 'N' && req.payload[1] == 'V';
+        encodeProfile(out, nv ? stored : active);
+        out[7] = nv ? 'N' : trial;
       }
       break;
     case Trial: {
+      if (req.payload[0] >= kAbsolute) {
+        const auto op = req.payload[0];
+        const auto kp = req.payload[1] | (req.payload[2] << 8);
+        const auto ki = req.payload[3] | (req.payload[4] << 8);
+        const auto seconds = req.payload[5];
+        if (observer.mode || !initialized || trial || changePending || savePending ||
+            saving || loadSavedPending) out[0] = Busy;
+        else if (op > kFactory || req.payload[6] != 'P' || req.payload[7] != 'A' ||
+                 kp < 540 || kp > 1000 || ki > 1000 || active.kd != 0 ||
+                 (op == kAbsolute ? (!seconds || seconds > 60) : seconds != 0) ||
+                 (op == kFactory && (kp != 600 || ki != 600))) out[0] = Invalid;
+        else if (op == kAbsolute) {
+          absolute = {kp / 100.f, ki / 100.f, 0};
+          coefficient = kAbsolute;
+          candidateReady = absoluteReady = false;
+          deadline = nowMs + 1000u * seconds;
+          renewal = nowMs;
+          changePending = true;
+          profileWork.store(true, std::memory_order_relaxed);
+          profileResult = Busy;
+        } else if (op == kCommit && (!absoluteReady || kp != scaled(absolute.kp) ||
+                                      ki != scaled(absolute.ki))) out[0] = Unavailable;
+        else {
+          candidate = op == kFactory ? Profile{6, 6, 0} : absolute;
+          candidateReady = false;
+          savePending = true;
+          persistenceWork.store(true, std::memory_order_relaxed);
+          profileResult = Busy;
+        }
+        break;
+      }
       const auto delta = static_cast<int8_t>(req.payload[1]);
       const auto integralDelta = static_cast<int8_t>(req.payload[3]);
       const bool pair = req.payload[0] == kPairTrial;
@@ -198,6 +248,7 @@ void steeringDiagnosticRequest(const uint8_t (&wire)[kSteeringWireSize], uint32_
                delta == 0 || delta < -10 || delta > 10 ||
                req.payload[2] == 0 || req.payload[2] > 60) out[0] = Invalid;
       else {
+        absoluteReady = false;
         coefficient = req.payload[0];
         percent = delta;
         integralPercent = pair ? integralDelta : 0;
@@ -332,6 +383,9 @@ void steeringDiagnosticTick(PidController& pid, bool eligible, bool parked, floa
   const bool expired = static_cast<int32_t>(nowMs - deadline) >= 0 ||
                        nowMs - renewal >= 2000;
   if (trial && (!eligible || revertPending || expired)) {
+    if (coefficient == kAbsolute)
+      absoluteReady = eligible && nowMs - renewal < 2000 &&
+                      static_cast<int32_t>(nowMs - deadline) >= 0;
     pid.setTuningsContinuous(baseline.kp, baseline.ki, baseline.kd, error);
     trial = false;
     revertPending = false;
@@ -340,16 +394,29 @@ void steeringDiagnosticTick(PidController& pid, bool eligible, bool parked, floa
   }
   if (changePending) {
     changePending = false;
-    if (eligible && !expired) {
+    if (eligible && !expired && (coefficient != kAbsolute || pid.kd() == 0)) {
       baseline = get(pid);
       Profile next = baseline;
-      float& gain = coefficient == 1 ? next.ki : next.kp;
-      gain *= 1.0f + percent / 100.0f;
-      if (coefficient == kPairTrial) {
-        next.ki *= 1.0f + integralPercent / 100.0f;
+      if (coefficient == kAbsolute) {
+        next = absolute;
       } else {
-        candidate = next;
-        candidateReady = true;
+        float& gain = coefficient == 1 ? next.ki : next.kp;
+        gain *= 1.0f + percent / 100.0f;
+        if (coefficient == kPairTrial) {
+          next.ki *= 1.0f + integralPercent / 100.0f;
+        } else {
+          candidate = next;
+          candidateReady = true;
+        }
+      }
+      if (!std::isfinite(next.kp) || !std::isfinite(next.ki) || next.kp > 10 ||
+          next.ki > 10 || next.ki < 0 || scaled(next.kp) < 540) {
+        candidateReady = absoluteReady = false;
+        profileResult = Invalid;
+        active = baseline;
+        profileWork.store(false, std::memory_order_relaxed);
+        portEXIT_CRITICAL(&lock);
+        return;
       }
       pid.setTuningsContinuous(next.kp, next.ki, next.kd, error);
       trial = true;
@@ -363,9 +430,12 @@ void steeringDiagnosticTick(PidController& pid, bool eligible, bool parked, floa
   portEXIT_CRITICAL(&lock);
 }
 
-void steeringDiagnosticSample(const PidRuntimeSnapshot& s, int8_t appliedPwm) {
+void steeringDiagnosticSample(const PidRuntimeSnapshot& s, int8_t appliedPwm, uint32_t startUs) {
   const uint16_t sampleCycle = cycle.fetch_add(1, std::memory_order_relaxed) + 1;
   if (!captureWork.load(std::memory_order_relaxed)) return;
+  const auto requested = std::isfinite(s.outputPercent)
+      ? static_cast<int16_t>(lroundf(constrain(s.outputPercent, -100.f, 100.f) * 100.f))
+      : INT16_MIN;
   const Sample sample{
       sampleCycle, scaled(s.targetDeg), s.sensorValid ? scaled(s.measuredDeg) : uint16_t(0xffff),
       appliedPwm, static_cast<uint8_t>((s.sensorValid ? 1 : 0) | (s.steeringFromPi ? 2 : 0) |
@@ -382,6 +452,8 @@ void steeringDiagnosticSample(const PidRuntimeSnapshot& s, int8_t appliedPwm) {
       remaining = kHalf;
     }
     lastCommand = s.steeringCommand;
+    sampleStartUs[head] = startUs;
+    requestedCentiPct[head] = requested;
     ring[head] = sample;
     head = (head + 1) % kCapacity;
     if (capture == Capturing) {
@@ -414,7 +486,7 @@ void steeringDiagnosticLoad(PidController& pid) {
     }
     prefs.end();
   }
-  active = get(pid);
+  stored = active = get(pid);
   initialized = true;
 }
 
@@ -431,13 +503,17 @@ void steeringDiagnosticPersist(bool parked) {
   Preferences prefs;
   bool saved = false;
   if (prefs.begin("steer_pid", false)) {
-    saved = prefs.putBytes("profile_v1", &profile, sizeof(profile)) == sizeof(profile);
+    Profile check{};
+    saved = prefs.putBytes("profile_v1", &profile, sizeof(profile)) == sizeof(profile) &&
+            prefs.getBytes("profile_v1", &check, sizeof(check)) == sizeof(check) &&
+            std::memcmp(&check, &profile, sizeof(check)) == 0;
     prefs.end();
   }
   portENTER_CRITICAL(&lock);
   saving = false;
   if (saved) {
-    candidateReady = false;
+    stored = profile;
+    candidateReady = absoluteReady = false;
     loadSavedPending = true;
     profileWork.store(true, std::memory_order_relaxed);
   } else {

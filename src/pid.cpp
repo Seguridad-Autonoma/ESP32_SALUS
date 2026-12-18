@@ -1000,7 +1000,7 @@ void taskPidControl(void* parameter) {
     }
     runtimeSnapshot.errorDeg = errorDeg;
     runtimeSnapshot.outputPercent = outputPercent;
-    steeringDiagnosticSample(runtimeSnapshot, appliedPwm);
+    steeringDiagnosticSample(runtimeSnapshot, appliedPwm, nowMicros);
     publishPidRuntimeSnapshot(runtimeSnapshot);
 
     const uint32_t iterationDurationUs = reportTiming(true);

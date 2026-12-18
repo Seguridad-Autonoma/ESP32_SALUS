@@ -451,3 +451,46 @@ El cliente puede enviar los 7 bytes de movimiento y los 26 de mantenimiento
 juntos. Se validan por separado. La recepción no es atómica. Una respuesta
 no renueva el permiso y el firmware no repite órdenes. Probar con
 `bash tools/test_continuous_patrol.sh /ruta/salus_robot` sin abrir la UART.
+
+### PI absoluto y detalle de captura · 18/12/2026
+
+Extensión optativa de la versión 1. Se mantienen las longitudes de trama y los
+límites de envío. El firmware deb5dc58 rechaza los selectores nuevos. No se
+usa el opcode 8 para este nuevo guardado porque las versiones previas podrían
+interpretarlo como una orden de guardar el candidato individual anterior.
+
+| Opcode | Petición | Respuesta |
+|---|---|---|
+| 6 | selector 3, 4 o 5, Kp y Ki uint16 LE en centésimas, segundos uint8, ASCII PA | resultado de encolado en byte 0 |
+| 5 | ASCII NV | perfil de arranque o última escritura verificada, formato de 5 con byte 7 igual a 0x4e |
+| 3 | índice + 128, ASCII DT | ciclo uint16, inicio de ciclo en µs uint32, salida solicitada en centésimas de porcentaje int16, LE |
+
+El selector 3 prueba Kp 5,40 a 10,00 y Ki 0 a 10,00 con Kd 0 y duración
+1 a 60 s. No son límites de estabilidad demostrada. Se eligió el extremo
+inferior de Kp de los ensayos actuales y margen sobre los 9 simulados.
+Ki cero deja de acumular integral y no limpia el estado al cambiar el perfil.
+Los selectores relativos conservan ±10 % y se comprueba el resultado absoluto
+al aplicarlos. Se mantienen las condiciones de avance, la exclusión con el
+observador, el latido y la reversión al perfil anterior.
+
+El selector 4 exige duración cero y coincidencia exacta con el último ensayo
+absoluto completado en esta sesión. No se admite un ensayo interrumpido por
+pérdida de elegibilidad, reversión anticipada o falta de latido. Otro ensayo
+invalida la selección. El 5 exige duración cero y 600,600 y permite recuperar
+6/6/0 sin un ensayo previo. La escritura de profile_v1 se realiza fuera del
+PID, con orden vigente de parada, freno 100 %, tracción deshabilitada,
+consigna cero y velocidad Hall inferior a 0,025 m/s en valor absoluto.
+Comprobar estado 0, perfil activo 5 y perfil NV tras guardar. El acuse inicial
+no confirma escritura. La consulta NV utiliza la copia de RAM leída al
+arrancar o verificada inmediatamente después de escribir. No implica otra
+lectura flash. La calibración y el controlador de velocidad quedan separados.
+
+El detalle se solicita tras la captura y reversión. Correlacionar por índice
+y ciclo. Restar tiempos consecutivos módulo 2^32. No son tiempos UTC.
+El valor −32768 indica dato inválido, incluido firmware sin detalle.
+La salida se toma después de los límites y antes de cuantizar para el puente.
+El PWM aplicado sigue en el registro 3 original. La memoria adicional para
+marcas de tiempo y salida es de 768 bytes fijos. No hay tarea ni transmisión
+periódica nueva. Con 128 muestras se necesitan 128 respuestas adicionales,
+unos 32 s adicionales como mínimo al ritmo de diagnóstico. Confirmar en banco
+carga, vencimientos, protección, persistencia tras reinicio y restauración.
