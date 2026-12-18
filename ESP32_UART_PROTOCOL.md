@@ -183,8 +183,8 @@ es de 250 ms, o de 100 ms para un ObserveSet aceptado en modo 5.
 | 1, 2, 4 | Armar con máscara (bit 0 neutro, bit 1 inversión), disparar o desarmar. |
 | 3 | Leer índice de muestra. Ciclo LE16, objetivo y medición en centésimas de grado AS5600, PWM firmado y flags. FFFF indica medición inválida. Bit 7 indica índice inválido. |
 | 5, 10 | Leer ganancias activas o ganancias al disparo. Resultado, Kp/Ki/Kd LE16 en centésimas y flag de ensayo en lectura activa. |
-| 6, 7, 9 | Ensayar (0 Kp, 1 Ki; delta firmado en %, duración en segundos), revertir o renovar latido. |
-| 8 | Guardar el último perfil ensayado y ya revertido, con tracción inhibida y velocidad cero. |
+| 6, 7, 9 | Ensayar (0 Kp, 1 Ki, 2 par temporal, duración en segundos), revertir o renovar latido. |
+| 8 | Guardar el último perfil individual ensayado y ya revertido, con tracción inhibida y velocidad cero. |
 | 11 | Revisión de imagen, ocho caracteres hexadecimales. |
 | 12 | Medir ejecución del PID. Carga 0 inicia y 1 termina. Devuelve resultado, ciclos, vencimientos, máximo en µs y cubeta p99 de 100 µs. La cubeta 63 es abierta. |
 
@@ -193,6 +193,33 @@ encolados con estado. El ensayo se revierte al perder elegibilidad, superar
 dos segundos sin latido o vencer su plazo. El guardado usa un registro NVS
 separado y deja intacta la calibración física. Sin perfil guardado rigen las
 ganancias de arranque habituales.
+
+### Ensayo temporal de Kp y Ki en la misma trama
+
+El opcode 6 conserva la versión y el CRC. Los selectores 0 y 1 mantienen
+el formato anterior de selector, delta porcentual firmado y segundos. El
+selector 2 requiere ocho bytes exactos tras el identificador.
+
+| Offset | Contenido |
+|---|---|
+| 0 | 2 |
+| 1 | Cambio de Kp en porcentaje, int8 entre −10 y +10 excepto 0 |
+| 2 | Duración entera entre 1 y 60 segundos |
+| 3 | Cambio de Ki en porcentaje, int8 entre −10 y +10 excepto 0 |
+| 4–7 | 50 49 00 00 en hexadecimal |
+
+El firmware anterior rechaza el selector 2. Se aplica una sola llamada
+a setTuningsContinuous al comienzo del control, manteniendo Kd y partiendo
+del perfil activo. Se restaura la pareja anterior con 7, al vencer el plazo,
+al faltar dos segundos de latido o al perder elegibilidad. El latido 9
+no extiende el plazo total. Esta pareja no se guarda en NVS y descarta
+el candidato pendiente de guardar de un ensayo previo. Confirmar con 0
+y 5 antes y después. En un reset se carga el perfil persistido habitual.
+Se rechaza la simultaneidad con la compensación. Los ensayos de ganancias
+requieren avance, UART vigente, dirección válida, tracción habilitada,
+sin freno, emergencia, bloqueo RC, marcha atrás, interlock ni fin de
+carrera. Calibración y guarda OTA cancelan la prueba. No cambian los
+plazos de observación ni las órdenes de movimiento.
 
 ### Fricción reversible v4 · rama agent/steering-reversible
 

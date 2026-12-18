@@ -72,6 +72,8 @@ bool revertPending = false;
 bool savePending = false;
 uint8_t coefficient = 0;
 int8_t percent = 0;
+int8_t integralPercent = 0;
+constexpr uint8_t kPairTrial = 2;
 uint32_t deadline = 0;
 uint32_t renewal = 0;
 uint8_t profileResult = Unavailable;
@@ -184,12 +186,22 @@ void steeringDiagnosticRequest(const uint8_t (&wire)[kSteeringWireSize], uint32_
       break;
     case Trial: {
       const auto delta = static_cast<int8_t>(req.payload[1]);
+      const auto integralDelta = static_cast<int8_t>(req.payload[3]);
+      const bool pair = req.payload[0] == kPairTrial;
+      // PI tag prevents a truncated, zero-padded request from enabling a trial.
+      const bool validPair = req.payload[4] == 'P' && req.payload[5] == 'I' &&
+                             !req.payload[6] && !req.payload[7] &&
+                             integralDelta >= -10 && integralDelta <= 10 &&
+                             integralDelta != 0;
       if (observer.mode || !initialized || trial || changePending || savePending || saving || loadSavedPending) out[0] = Busy;
-      else if (req.payload[0] > 1 || delta == 0 || delta < -10 || delta > 10 ||
+      else if (req.payload[0] > kPairTrial || (pair && !validPair) ||
+               delta == 0 || delta < -10 || delta > 10 ||
                req.payload[2] == 0 || req.payload[2] > 60) out[0] = Invalid;
       else {
         coefficient = req.payload[0];
         percent = delta;
+        integralPercent = pair ? integralDelta : 0;
+        if (pair) candidateReady = false;  // temporary only, no stale Save
         deadline = nowMs + 1000u * req.payload[2];
         renewal = nowMs;
         changePending = true;
@@ -207,7 +219,7 @@ void steeringDiagnosticRequest(const uint8_t (&wire)[kSteeringWireSize], uint32_
       else renewal = nowMs;
       break;
     case Save:
-      if (observer.mode || trial || !candidateReady || savePending || saving) out[0] = Unavailable;
+      if (observer.mode || trial || changePending || !candidateReady || savePending || saving) out[0] = Unavailable;
       else {
         savePending = true;
         persistenceWork.store(true, std::memory_order_relaxed);
@@ -331,10 +343,14 @@ void steeringDiagnosticTick(PidController& pid, bool eligible, bool parked, floa
     if (eligible && !expired) {
       baseline = get(pid);
       Profile next = baseline;
-      float& gain = coefficient == 0 ? next.kp : next.ki;
+      float& gain = coefficient == 1 ? next.ki : next.kp;
       gain *= 1.0f + percent / 100.0f;
-      candidate = next;
-      candidateReady = true;
+      if (coefficient == kPairTrial) {
+        next.ki *= 1.0f + integralPercent / 100.0f;
+      } else {
+        candidate = next;
+        candidateReady = true;
+      }
       pid.setTuningsContinuous(next.kp, next.ki, next.kd, error);
       trial = true;
       profileResult = Ok;

@@ -12,6 +12,7 @@ int main([[maybe_unused]] int argc, char**) {
     if (!fread(frame, sizeof(frame), 1, stdin)) return 1;
     steeringDiagnosticRequest(frame, now);
     if (!steeringDiagnosticResponse(frame, now)) return 2;
+    if (steeringDiagnosticProfilePending()) steeringDiagnosticTick(pid, true, false, 1, now + 1);
     if (!fwrite(frame, sizeof(frame), 1, stdout) || fflush(stdout)) return 3;
     for (unsigned i = 0; i < (argc > 1 ? 6u : 8u); ++i)
       steeringObserve(true, 234, 2, 11, now + 30 * (i + 1));

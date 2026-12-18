@@ -130,3 +130,18 @@ with subprocess.Popen([sys.argv[1], "paired"], stdin=subprocess.PIPE, stdout=sub
     motion_pair_replay(fw)
     fw.stdin.close()
     assert fw.wait() == 0
+
+
+# One actual Jetson frame changes both coefficients on one simulated firmware tick.
+from salus_control.rpy_esp32_comms.steering_wire import pair_trial
+with subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as fw:
+    client = PipeClient(fw)
+    client.request(11)
+    original = client.request(5)
+    assert struct.unpack("<BHHHB", original) == (0, 600, 600, 0, 0)
+    assert client.request(6, pair_trial(10, -5, 20))[0] == 0
+    assert struct.unpack("<BHHHB", client.request(5)) == (0, 660, 570, 0, 1)
+    assert client.request(7)[0] == 0
+    assert client.request(5) == original
+    assert client.request(8)[0] == 3
+    print("PI pair 6/6 -> 6.6/5.7 -> 6/6, persistent save denied")

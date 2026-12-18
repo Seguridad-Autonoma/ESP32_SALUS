@@ -812,6 +812,8 @@ void taskPidControl(void* parameter) {
 
     if (otaGuard::active()) {
       if (steeringObserverPending()) steeringObserve(false, 0, 0, 0, millis(), 8192, piAgeTicks);
+      if (steeringDiagnosticProfilePending())
+        steeringDiagnosticTick(*cfg->controller, false, false, 0.0f, millis());
       bridge_stop();
       cfg->controller->reset();
       publishPidRuntimeSnapshot(runtimeSnapshot);
@@ -847,7 +849,9 @@ void taskPidControl(void* parameter) {
 
     if (steeringDiagnosticProfilePending()) {
       const bool eligible = piFresh && piSnapshot.driveEnabled && !piSnapshot.estop &&
-                            piSnapshot.brake == 0 && !rcSafetyLockActive && measuredDeg >= 0.0f;
+                            piSnapshot.brake == 0 && !rcSafetyLockActive && measuredDeg >= 0.0f &&
+                            piSnapshot.speedCmdCentiMps > 0 && !piSnapshot.speedReverseRequest &&
+                            !steeringTrip && !limitLeftActive && !limitRightActive;
       const bool parked = piFresh && !piSnapshot.driveEnabled && piSnapshot.speedCmdCentiMps == 0;
       steeringDiagnosticTick(*cfg->controller, eligible, parked,
                              measuredDeg >= 0.0f ? computeAngleError(targetDeg, measuredDeg) : 0.0f,
