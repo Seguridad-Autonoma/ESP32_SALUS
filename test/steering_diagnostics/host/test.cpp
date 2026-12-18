@@ -267,15 +267,17 @@ int main() {
     ++key;
   }
   assert(exchange(14, 60, 26000, key, 0, 0, 1, 5, 254)[4] == 5);
-  for (int i=1; i<=7; ++i) assert(!steeringObserve(true,234,2,11,26000+i*30));
-  assert(exchange(14, 61, 26260, key, 0, 0, 2, 5, 128)[4] == 5);
+  for (int i=1; i<=3; ++i) assert(!steeringObserve(true,234,2,11,26000+i*30));
+  assert(exchange(14, 80, 26100, key, 0, 0, 2, 5, 255)[4] == 5);
+  for (int i=4; i<=7; ++i) assert(!steeringObserve(true,234,2,11,26000+i*30));
+  assert(exchange(14, 61, 26260, key, 0, 0, 3, 5, 128)[4] == 5);
   assert(!steeringObserve(false,0,0,0,26300,2048,3,0xffff));
   assert(steeringObserverPending());
   for (int i=1; i<=2; ++i) assert(!steeringObserve(false,0,0,0,26300+i*30,4096,3));
   for (int j=0; j<4; ++j) {
     for (int i=0; i<5; ++i)
       assert(!steeringObserve(true,234,2,11,26390+260*j+24*i));
-    assert(exchange(14, 62+j, 26520+260*j, key, 0, 0, 3+j, 5, 128)[4] == 5);
+    assert(exchange(14, 62+j, 26520+260*j, key, 0, 0, 4+j, 5, 128)[4] == 5);
   }
   for (int i=1;i<=3;++i) assert(!steeringObserve(true,234,2,11,27300+30*i));
   assert(steeringObserve(true,234,2,11,27420)==41);

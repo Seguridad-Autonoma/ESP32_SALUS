@@ -17,6 +17,7 @@ constexpr uint8_t kVersion = 0x10;
 constexpr uint8_t kCapacity = 128;
 constexpr uint8_t kHalf = 64;
 constexpr uint32_t kReplyPeriodMs = 250;
+constexpr uint32_t kPatrolReplyPeriodMs = 100;
 
 enum Operation : uint8_t {
   Status, Arm, Trigger, ReadSample, Disarm, ReadProfile, Trial, Revert, Save, Renew, CaptureProfile, Revision, Timing, ObserveStatus, ObserveSet, ObserveStop
@@ -282,7 +283,12 @@ bool steeringDiagnosticReplyPending() { return responsePending.load(std::memory_
 bool steeringDiagnosticResponse(uint8_t (&wire)[kSteeringWireSize], uint32_t nowMs) {
   Frame reply;
   portENTER_CRITICAL(&lock);
-  const bool ready = responsePending && nowMs - lastReply >= kReplyPeriodMs;
+  // Only accepted patrol updates get the fast ACK. No change to the
+  // observer deadline, telemetry cadence or the one-slot response queue.
+  const bool patrol = (response.operation & 15) == ObserveSet &&
+                      response.payload[0] == Ok && response.payload[1] == SteeringObserver::Patrol;
+  const bool ready = responsePending &&
+                     nowMs - lastReply >= (patrol ? kPatrolReplyPeriodMs : kReplyPeriodMs);
   if (ready) {
     lastReply = nowMs;
     reply = response;
