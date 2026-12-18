@@ -283,6 +283,15 @@ int main() {
   assert(steeringObserve(true,234,2,11,27420)==41);
   assert(!steeringObserve(false,0,0,0,27450,2048,3,0xffff));
   assert(!steeringObserverPending());
+  ++key;
+  for (int mask : {16, 17, 18, 20, 24, 48, 80, 1040, 2064, 4112, 16400}) {
+    auto t = 30000u + unsigned(key)*600;
+    assert(exchange(14, 100+key, t, key, 0, 0, 1, 5, 253)[4] == 5);
+    assert(!steeringObserve(false,234,2,0,t+30,mask,3));
+    auto stopped = exchange(13, 150+key, t+300);
+    assert(!stopped[4] && stopped[5] == (mask == 16 ? 5 : 4));
+    assert(stopped[6] == ++key);
+  }
   SteeringObserver opt;
   opt.token = 51;
   assert(!opt.configure(51,1,4,0,254));

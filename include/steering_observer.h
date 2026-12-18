@@ -3,7 +3,7 @@
 
 // Profiles 1-3 are passive. Profile 4 is a trial, 5 is a renewable patrol. RAM only.
 struct SteeringObserver {
-  enum Reason : uint8_t { Boot, Listening, Stopped, Timeout, Ineligible };
+  enum Reason : uint8_t { Boot, Listening, Stopped, Timeout, Ineligible, NormalStop };
   uint32_t token = 0, started = 0, renewed = 0;
   uint16_t sequence = 0, samples = 0, proposals = 0;
   static constexpr uint8_t Active = 4;
@@ -14,6 +14,8 @@ struct SteeringObserver {
   static constexpr uint8_t Pause = 255;
   // Sequence 1 only. Opt in without authorizing a pulse on the first frame.
   static constexpr uint8_t ArmSensorRecovery = 254;
+  static constexpr uint8_t ArmContinuous = 253;
+  bool continuous = false;
   bool recoverSensor = false;
   uint32_t faultAt = 0;
   uint8_t adjustment = 0;
@@ -41,6 +43,7 @@ struct SteeringObserver {
   }
 
   void stop(Reason why) {
+    continuous = false;
     recoverSensor = sensorHold = sensorReady = faultSeen = false;
     if (++token == 0) ++token;
     mode = stable = cooldown = adjustment = 0;
@@ -56,7 +59,8 @@ struct SteeringObserver {
     expire(now);
     if (!key || key != token || profile < 1 || profile > Patrol) return false;
     const bool drive = profile == Active || profile == Patrol;
-    const bool arm = !mode && profile == Patrol && seq == 1 && code == ArmSensorRecovery;
+    const bool arm = !mode && profile == Patrol && seq == 1 &&
+                     (code == ArmSensorRecovery || code == ArmContinuous);
     const bool pause = drive && code == Pause;
     if (pause && mode != profile) return false;
     if (!pause && !arm && (drive ? (code < 128 || code > 219) : code != 0)) return false;
@@ -65,6 +69,7 @@ struct SteeringObserver {
       if (seq <= sequence || (mode == Patrol && seq != sequence + 1u)) return false;
     } else {
       if (seq != 1) return false;
+      continuous = arm && code == ArmContinuous;
       recoverSensor = arm;
       started = now;
       samples = proposals = 0;

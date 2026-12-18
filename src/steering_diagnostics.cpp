@@ -466,7 +466,12 @@ int8_t steeringObserve(bool eligible, float angle, float error, int8_t pwm, uint
     } else {
       lastLoss = {nowMs, ageTicks, uint16_t(flags ? flags : 512), observer.mode, raw};
       if (flags == 2048 && (raw != 0xffff || observer.recoverSensor)) observer.sensorFault(nowMs);
-      else observer.stop(SteeringObserver::Ineligible);
+      else if (observer.continuous && !observer.sensorHold && flags == 16 &&
+               angle >= 0 && angle < 360 && error >= -180 && error <= 180) {
+        // Zero speed alone: terminate now, never renew an expired token.
+        observer.expire(nowMs);
+        if (observer.mode) observer.stop(SteeringObserver::NormalStop);
+      } else observer.stop(SteeringObserver::Ineligible);
     }
     if (observer.actuating()) result = observer.proposed;
     observing.store(observer.mode != 0, std::memory_order_relaxed);
