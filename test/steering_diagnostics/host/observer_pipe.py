@@ -84,3 +84,49 @@ with subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PI
     print("patrol expiry confirmed after 410 ms without renewal")
     fw.stdin.close()
     assert fw.wait() == 0
+
+
+def motion_pair_replay(fw):
+    """Exercise the actual Jetson write, separating both frames before C++ diagnostics."""
+    import os
+    from types import SimpleNamespace
+    from salus_control.rpy_esp32_comms.protocol import encode_pi_frame
+
+    client = PipeClient(fw)
+    client.request(11)
+    token = observer.state(client.request)["token"]
+    uart = client.uart
+    reader, writer = os.pipe()
+    uart._serial = SimpleNamespace(is_open=True, out_waiting=0, fileno=lambda: writer)
+    uart.apply_drive_command(drive_enabled=True, estop=False, speed_mps=1.6,
+                             steer_pct=5, brake_pct=0)
+    motion = encode_pi_frame(uart._state_snapshot())
+    assert 0xaa not in motion[1:]
+    now = int(client.now * 1000)
+    try:
+        for seq in range(1, 3002):
+            now += 200
+            data = struct.pack("<IHBB", token, seq, 5, 254 if seq == 1 else 128)
+            ticket, _ = uart.steering_transaction(0, 14, data)
+            uart._write_current_frame()
+            packet = os.read(reader, 64)
+            assert len(packet) == 33 and packet.startswith(motion + bytes([0xaa, 0xf1]))
+            fw.stdin.write(struct.pack("<I", now) + packet[8:])
+            fw.stdin.flush()
+            uart._read_steering_response(fw.stdout.read(25))
+            _, reply = uart.steering_transaction(ticket, 14, data)
+            state = observer.decode_state(reply)
+            assert state["mode"] == 5 and state["token"] == token
+        client.now = (now + 140.1) / 1000
+        end = observer.state(client.request)
+        assert end["mode"] == 0 and end["reason"] == 3
+        print("600 s paired patrol, 3001 confirmed packets, expiry at 400 ms")
+    finally:
+        os.close(reader)
+        os.close(writer)
+
+
+with subprocess.Popen([sys.argv[1], "paired"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as fw:
+    motion_pair_replay(fw)
+    fw.stdin.close()
+    assert fw.wait() == 0

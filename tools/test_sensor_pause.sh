@@ -30,7 +30,7 @@ cat >>"$tmp/test.cpp" <<'EOF'
   return faults==2 && resumed ? 0 : 7;
 }
 EOF
-sed -i '/int main() {/a\  int faults=0,settle=0; unsigned last=0; bool resumed=false;' "$tmp/test.cpp"
+sed -i '/int main(.*) {/a\  int faults=0,settle=0; unsigned last=0; bool resumed=false;' "$tmp/test.cpp"
 g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover -DSALUS_STEERING_REVISION=0xabc12345u -I"$host" -Iinclude src/steering_diagnostics.cpp "$tmp/test.cpp" -o "$tmp/pipe"
 sed '/^with subprocess.Popen/,$d;s/37700eb8/abc12345/g' "$host/observer_pipe.py" > "$tmp/case.py"
 cat >>"$tmp/case.py" <<'PY'
