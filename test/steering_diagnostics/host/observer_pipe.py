@@ -130,3 +130,47 @@ with subprocess.Popen([sys.argv[1], "paired"], stdin=subprocess.PIPE, stdout=sub
     motion_pair_replay(fw)
     fw.stdin.close()
     assert fw.wait() == 0
+
+
+# One actual Jetson frame changes both coefficients on one simulated firmware tick.
+from salus_control.rpy_esp32_comms.steering_wire import pair_trial
+with subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as fw:
+    client = PipeClient(fw)
+    client.request(11)
+    original = client.request(5)
+    assert struct.unpack("<BHHHB", original) == (0, 600, 600, 0, 0)
+    assert client.request(6, pair_trial(10, -5, 20))[0] == 0
+    assert struct.unpack("<BHHHB", client.request(5)) == (0, 660, 570, 0, 1)
+    assert client.request(7)[0] == 0
+    assert client.request(5) == original
+    assert client.request(8)[0] == 3
+    print("PI pair 6/6 -> 6.6/5.7 -> 6/6, persistent save denied")
+
+from salus_control.rpy_esp32_comms.steering_wire import absolute_pi
+with subprocess.Popen([sys.argv[1], "absolute", "detail"], stdin=subprocess.PIPE,
+                      stdout=subprocess.PIPE) as fw:
+    client = PipeClient(fw)
+    client.request(11)
+    before = client.request(5)
+    assert client.request(6, absolute_pi(3, 888, 900, 10))[0] == 0
+    assert struct.unpack("<BHHHB", client.request(5)) == (0, 888, 900, 0, 1)
+    assert client.request(1)[0] == 0
+    for _ in range(8):
+        assert client.request(9)[0] == 0
+    assert client.request(2)[0] == 0
+    for _ in range(8):
+        assert client.request(9)[0] == 0
+    assert client.request(0)[1:4] == bytes([3, 128, 64])
+    while client.request(9)[0] == 0:
+        assert client.now < 15
+    assert client.request(5) == before
+    for i in range(128):
+        sample = client.request(3, bytes([i]))
+        detail = client.request(3, bytes([128+i]) + b"DT")
+        cycle, tick, output = struct.unpack("<HIh", detail)
+        assert detail[:2] == sample[:2] and output == -1725 and tick == 30000 * cycle
+    assert client.request(6, absolute_pi(4, 888, 900))[0] == 0
+    assert struct.unpack("<BHHHB", client.request(5, b"NV")) == (0, 888, 900, 0, 78)
+    assert client.request(6, absolute_pi(5, 600, 600))[0] == 0
+    assert client.request(5) == before
+    print("128 detailed frames and absolute PI trial, save and restore OK")

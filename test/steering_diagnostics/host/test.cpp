@@ -20,8 +20,9 @@ uint8_t crc(const uint8_t* data) {
 }
 
 std::array<uint8_t, 12> exchange(uint8_t op, uint8_t id, uint32_t now,
-                                  uint8_t a = 0, uint8_t b = 0, uint8_t c = 0, uint8_t seq = 0, uint8_t mode = 0, uint8_t code = 0) {
-  uint8_t raw[12]{static_cast<uint8_t>(0x10 | op), id, 0, a, b, c, 0, seq, 0, mode, code};
+                                  uint8_t a = 0, uint8_t b = 0, uint8_t c = 0, uint8_t seq = 0, uint8_t mode = 0, uint8_t code = 0,
+                                  uint8_t ki = 0, uint8_t tag = 0) {
+  uint8_t raw[12]{static_cast<uint8_t>(0x10 | op), id, 0, a, b, c, ki, seq, tag, mode, code};
   raw[11] = crc(raw);
   uint8_t wire[25]{0xF1};
   for (unsigned i = 0; i < sizeof(raw); ++i) {
@@ -46,9 +47,10 @@ int main() {
   sample.sensorValid = true;
   sample.targetDeg = 240;
   sample.measuredDeg = 241.5;
-  for (int i = 0; i < 67; ++i) steeringDiagnosticSample(sample, 7);
+  sample.outputPercent = -12.34f;
+  for (int i = 0; i < 67; ++i) steeringDiagnosticSample(sample, 7, 30000u * i);
   assert(exchange(2, 2, 1250)[3] == 0);
-  for (int i = 0; i < 64; ++i) steeringDiagnosticSample(sample, -20);
+  for (int i = 0; i < 64; ++i) steeringDiagnosticSample(sample, -20, 30000u * (67+i));
   auto status = exchange(0, 3, 1500);
   assert(status[4] == 3 && status[5] == 128 && status[6] == 64);
   auto first = exchange(3, 4, 1750, 0);
@@ -310,4 +312,89 @@ int main() {
   assert(held.configure(50, 3, 5, 300, 255) && held.sensorHold);
   assert(!held.configure(50, 4, 5, 700, 128));
   assert(!held.mode && held.reason == SteeringObserver::Timeout);
+
+  // Exercise trial selector 2 against a non-default baseline after legacy Save.
+  auto pair = [](uint8_t id, uint32_t t, int kp, int ki, int seconds = 10) {
+    return exchange(6, id, t, 2, kp, seconds, 'P', 0, 0, ki, 'I')[3];
+  };
+  assert(exchange(6, 201, 60000, 2, 5, 10)[3] == 1);
+  assert(pair(202, 60300, 11, 5) == 1);
+  assert(pair(203, 60600, 5, -11) == 1);
+  assert(pair(204, 60900, 0, 0) == 1);
+  assert(pair(205, 61200, 5, 5, 61) == 1);
+  assert(pair(206, 61500, 10, -10) == 0);
+  assert(pid.kp() == 6);
+  steeringDiagnosticTick(pid, true, false, 1, 61530);
+  assert(std::fabs(pid.kp()-6.6f)<.001f && std::fabs(pid.ki()-5.94f)<.001f);
+  assert(pair(207, 61800, 10, 10) == 2);
+  assert(exchange(9, 208, 62100)[3] == 0);
+  steeringDiagnosticTick(pid, true, false, 1, 63999);
+  assert(pid.kp()>6);
+  steeringDiagnosticTick(pid, true, false, 1, 64100);
+  assert(pid.kp()==6 && std::fabs(pid.ki()-6.6f)<.001f);
+  assert(exchange(8, 209, 64500)[3] == 3);
+  assert(pair(210, 64800, 10, 10) == 0);
+  steeringDiagnosticTick(pid, true, false, 1, 64830);
+  assert(exchange(7, 211, 65100)[3] == 0);
+  steeringDiagnosticTick(pid, true, false, 1, 65130);
+  assert(pid.kp()==6 && std::fabs(pid.ki()-6.6f)<.001f);
+  assert(pair(212, 65400, 10, 10) == 0);
+  steeringDiagnosticTick(pid, true, false, 1, 65430);
+  steeringDiagnosticTick(pid, false, false, 1, 65460);
+  assert(pid.kp()==6 && std::fabs(pid.ki()-6.6f)<.001f);
+  assert(pair(213, 66000, -10, -10, 1) == 0);
+  steeringDiagnosticTick(pid, true, false, 1, 66030);
+  assert(pid.kp()<6);
+  steeringDiagnosticTick(pid, true, false, 1, 67000);
+  assert(pid.kp()==6 && std::fabs(pid.ki()-6.6f)<.001f);
+
+  auto detail = exchange(3, 214, 67300, 128, 'D', 'T');
+  assert(detail[3] == 4 && detail[4] == 0);
+  assert(detail[5] == 0x90 && detail[6] == 0x5f && detail[7] == 1 && !detail[8]);
+  assert(detail[9] == 0x2e && detail[10] == 0xfb);
+  assert(exchange(3, 215, 67600, 128)[10] == 0x80);
+  auto request = [](uint8_t id, uint32_t t, int selector, int kp, int ki, int seconds=0) {
+    return exchange(6, id, t, selector, kp, kp>>8, ki>>8, 'P', 'A', ki, seconds)[3];
+  };
+  assert(request(216, 67900, 3, 539, 600, 10)==1);
+  assert(request(217, 68200, 3, 600, 1001, 10)==1);
+  assert(request(218, 68500, 3, 600, 600, 61)==1);
+  assert(request(219, 68800, 3, 888, 900, 1)==0);
+  steeringDiagnosticTick(pid, true, false, 0, 68830);
+  assert(std::fabs(pid.kp()-8.88f)<.001f && pid.ki()==9);
+  assert(request(220, 69100, 4, 888, 900)==2);
+  steeringDiagnosticTick(pid, true, false, 0, 69800);
+  assert(pid.kp()==6 && std::fabs(pid.ki()-6.6f)<.001f);
+  assert(exchange(8, 221, 71100)[3]==3);
+  assert(request(222, 71400, 4, 900, 900)==3);
+  assert(request(223, 71700, 4, 888, 900)==0);
+  steeringDiagnosticPersist(false);
+  assert(!steeringDiagnosticPersistencePending() && pid.kp()==6);
+  assert(request(224, 72000, 4, 888, 900)==0);
+  steeringDiagnosticPersist(true);
+  steeringDiagnosticTick(pid, false, true, 0, 72030);
+  assert(std::fabs(pid.kp()-8.88f)<.001f && pid.ki()==9);
+  PidController reboot;
+  steeringDiagnosticLoad(reboot);
+  assert(std::fabs(reboot.kp()-8.88f)<.001f && reboot.ki()==9);
+  auto nv = exchange(5, 225, 72300, 'N', 'V');
+  assert(nv[10]=='N' && nv[4]==0x78 && nv[5]==3);
+  assert(request(226, 72600, 5, 888, 900)==1);
+  assert(request(227, 72900, 5, 600, 600)==0);
+  steeringDiagnosticPersist(true);
+  steeringDiagnosticTick(reboot, false, true, 0, 72930);
+  steeringDiagnosticLoad(reboot);
+  assert(reboot.kp()==6 && reboot.ki()==6);
+  assert(request(228, 73200, 3, 1000, 0, 20)==0);
+  steeringDiagnosticTick(reboot, true, false, 0, 73230);
+  assert(reboot.kp()==10 && reboot.ki()==0);
+  steeringDiagnosticTick(reboot, false, false, 0, 73260);
+  assert(reboot.kp()==6 && reboot.ki()==6);
+  assert(exchange(6, 229, 73500, 3, 88, 2)[3]==1);
+  assert(request(230, 73800, 4, 1000, 0)==3);
+  assert(request(231, 74100, 3, 900, 900, 20)==0);
+  steeringDiagnosticTick(reboot, true, false, 0, 74130);
+  steeringDiagnosticTick(reboot, true, false, 0, 76100);
+  assert(request(232, 76400, 4, 900, 900)==3);
+  assert(reboot.kp()==6 && reboot.ki()==6);
 }

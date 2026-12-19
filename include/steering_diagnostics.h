@@ -18,7 +18,7 @@ bool steeringDiagnosticResponse(uint8_t (&wire)[kSteeringWireSize], uint32_t now
 bool steeringDiagnosticProfilePending();
 bool steeringDiagnosticPersistencePending();
 void steeringDiagnosticTick(PidController& pid, bool eligible, bool parked, float error, uint32_t nowMs);
-void steeringDiagnosticSample(const PidRuntimeSnapshot& snapshot, int8_t appliedPwm);
+void steeringDiagnosticSample(const PidRuntimeSnapshot& snapshot, int8_t appliedPwm, uint32_t startUs);
 void steeringDiagnosticLoad(PidController& pid);
 void steeringDiagnosticPersist(bool parked);
 

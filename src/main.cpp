@@ -382,7 +382,7 @@ void loop() {
     HallSpeedSnapshot hall{};
     const bool parked = piCommsGetRxSnapshot(command) && command.hasFrame &&
                         xTaskGetTickCount() - command.lastFrameTick <= pdMS_TO_TICKS(120) &&
-                        !command.driveEnabled && command.speedCmdCentiMps == 0 &&
+                        command.estop && command.brake == 100 && !command.driveEnabled && command.speedCmdCentiMps == 0 &&
                         hallSpeedGetSnapshot(hall) && hall.driverReady && fabsf(hall.speedMps) < 0.025f;
     steeringDiagnosticPersist(parked);
   }
