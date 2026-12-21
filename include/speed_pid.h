@@ -132,7 +132,8 @@ bool speedPidCompute(float targetRawMps,
                      bool stallCandidate,
                      float dtSeconds,
                      SpeedPidControlOutput& output,
-                     float antiWindupUnwindScale = 1.0f);
+                     float antiWindupUnwindScale = 1.0f,
+                     bool allowMinorOverspeed = false);
 void speedPidReset();
 
 bool speedPidGetTunings(SpeedPidTunings& tunings);
@@ -171,5 +172,19 @@ bool speedPidGetSnapshot(SpeedPidRuntimeSnapshot& snapshot);
 float speedPidGetMaxSpeedMps();
 float speedPidGetMinThrottlePercent();
 const char* speedPidModeText(SpeedPidMode mode);
+
+constexpr unsigned kSpeedTraceSize = 12;
+constexpr unsigned kSpeedTraceEvents = 8;
+enum class SpeedTraceCause : uint8_t { Recovered, Persistent, Limit, Ineligible, Interrupted };
+struct SpeedTraceSample {
+  float dt, target, raw, filtered, throttle, integral, timer;
+};
+struct SpeedTraceEvent {
+  uint32_t id, uptimeMs;
+  SpeedTraceCause cause;
+  unsigned count;
+  SpeedTraceSample samples[kSpeedTraceSize];
+};
+bool speedPidTrace(unsigned age, SpeedTraceEvent& event);
 
 #endif  // SPEED_PID_H

@@ -29,6 +29,7 @@ bool quadBrakeApplyControl(int) { return false; }
 bool inhibited(bool owner, bool commandFromPwmOverride, bool directionValid,
                bool directionSwitching, int appliedBrakePercent, float speedTargetRawMps,
                TractionGuard traction, bool toleratedMask = false) {
+    (void)traction;
     int commandValue = 10;
     bool throttleInhibit = false;
     auto inhibitReason = DriveThrottleInhibitReason::kNone;
@@ -36,6 +37,7 @@ bool inhibited(bool owner, bool commandFromPwmOverride, bool directionValid,
 """ + drive[drive.index("    const bool authorizedThrottle"):drive.index("    QuadDriveRuntimeSnapshot driveRuntime")] + r"""
     return throttleInhibit;
 }
+#include "traction_response_cases.h"
 int main() {
     TractionGuard guard;
     assert(inhibited(false, false, true, false, 0, 1, guard));
@@ -45,9 +47,8 @@ int main() {
     assert(!inhibited(false, true, true, false, 0, 0, guard));
     assert(inhibited(false, true, false, false, 0, 0, guard));
     assert(inhibited(false, true, true, false, 1, 0, guard));
-    guard.observe(10, true, false, true, false, false);
-    assert(!guard.blocked);
-    guard.observe(20, true, false, true, true, true);
+    assert(!guard.tolerateMask(true,true,100));
+    guard.lastCommand = 25;
     assert(guard.tolerateMask(true, true, 100000));
     assert(!guard.tolerateMask(true, true, 100001));
     assert(!guard.tolerateMask(false, true, 10));
@@ -69,19 +70,9 @@ int main() {
     cmd = 50;
     guard.limitOnNoise(false, true, cmd);
     assert(cmd == 50);
-    guard.observe(530, true, false, true, false, false);
-    assert(guard.blocked && inhibited(false, true, true, false, 0, 1, guard));
-    guard.observe(540, false, true, true, false, false);
-    guard.observe(570, true, false, true, true, true);
-    assert(guard.blocked);
-    guard.observe(0xffffff00, false, true, true, false, false);
-    guard.observe(743, false, true, true, false, false);
-    assert(guard.blocked);
-    guard.observe(744, false, true, true, false, false);
-    assert(!guard.blocked);
-    guard.assisted = true;
-    guard.observe(800, true, false, true, true, false);
-    assert(guard.blocked);
+    // Back to a valid mask after a transient fault, without a stop cycle.
+    assert(inhibited(true,false,false,false,0,1,guard));
+    assert(!inhibited(true,false,true,false,0,1,guard));
 
     assert(speedPidInit({SPEED_PID_KP, SPEED_PID_KI, SPEED_PID_KD}, config));
     for (int profile=0; profile<2; ++profile) {
@@ -122,6 +113,7 @@ int main() {
         assert(sample.throttlePercent == 0);
     }
 
+    exerciseTractionResponse();
     uint8_t frame[7]{};
     bool malformed=false;
     for (int steer=-100; steer<=100; ++steer) for(int speed=10;speed<=400;++speed) {
@@ -192,6 +184,7 @@ struct Preferences {
 """)
     (work / "test.cpp").write_text(source)
     subprocess.run(["g++", "-std=c++17", "-I", str(work), "-I", str(ROOT / "include"),
+                    "-I", str(ROOT / "tools/tests"),
                     str(work / "test.cpp"), str(ROOT / "src/speed_pid.cpp"),
                     "-o", str(work / "test")], check=True)
     subprocess.run([str(work / "test")], check=True)

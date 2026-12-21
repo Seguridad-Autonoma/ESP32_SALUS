@@ -2659,6 +2659,30 @@ bool handleSpidCommand(const String& command, const String& args) {
     return true;
   }
 
+  if (command.equalsIgnoreCase("spid.trace")) {
+    if (args.length() > 1 || (args.length() && (args[0] < '0' || args[0] > '7'))) {
+      sendTelnet("[SPID] spid.trace [0-7]");
+      return true;
+    }
+    SpeedTraceEvent event{};
+    if (!speedPidTrace(args.length() ? args[0] - '0' : 0, event)) {
+      sendTelnet("[SPID] no event");
+      return true;
+    }
+    const char* causes[] = {"recovered", "persistent", "limit", "ineligible", "interrupted"};
+    char line[144];
+    snprintf(line, sizeof(line), "[SPID] id=%lu ms=%lu cause=%s dt,target,raw,filtered,throttle,I,timer",
+             (unsigned long)event.id, (unsigned long)event.uptimeMs, causes[(unsigned)event.cause]);
+    sendTelnet(line);
+    for (unsigned i = 0; i < event.count; ++i) {
+      const auto& s = event.samples[i];
+      snprintf(line, sizeof(line), "[SPID] %.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.4f",
+               s.dt, s.target, s.raw, s.filtered, s.throttle, s.integral, s.timer);
+      sendTelnet(line);
+    }
+    return true;
+  }
+
   if (command.equalsIgnoreCase("spid.status")) {
     reportSpeedPidStatus();
     return true;
@@ -2710,7 +2734,7 @@ bool handleSpidCommand(const String& command, const String& args) {
 
   if (command.equalsIgnoreCase("spid.help")) {
     sendTelnet(
-        "Comandos: spid.set <kp> <ki> <kd> | spid.kp <v> | spid.ki <v> | spid.kd <v> | spid.ramp <mps2> | spid.minthrottle <pct> | spid.thslewup <pctps> | spid.thslewdown <pctps> | spid.minth.spd <mps> | spid.launchwin <ms> | spid.ff on|off | spid.ff.base0 <pct> | spid.ff.basemax <pct> | spid.ff.du <pct> | spid.ff.dd <pct> | spid.ff.minspd <mps> | spid.ff.grace <ms> | spid.stall.throttle <pct> | spid.stall.window <ms> | spid.iunwind <gain> | spid.dfilter <hz> | spid.max <mps> | spid.maxrev <mps> | spid.awx <scale> | spid.brakecap <pct> | spid.hys <mps> | spid.brakeslewup <pctps> | spid.brakeslewdown <pctps> | spid.brakehold <ms> | spid.brakedb <pct> | spid.target <signed_mps|off> | spid.save | spid.reset | spid.status | spid.stream on [ms] | spid.stream off");
+        "Comandos: spid.set <kp> <ki> <kd> | spid.kp <v> | spid.ki <v> | spid.kd <v> | spid.ramp <mps2> | spid.minthrottle <pct> | spid.thslewup <pctps> | spid.thslewdown <pctps> | spid.minth.spd <mps> | spid.launchwin <ms> | spid.ff on|off | spid.ff.base0 <pct> | spid.ff.basemax <pct> | spid.ff.du <pct> | spid.ff.dd <pct> | spid.ff.minspd <mps> | spid.ff.grace <ms> | spid.stall.throttle <pct> | spid.stall.window <ms> | spid.iunwind <gain> | spid.dfilter <hz> | spid.max <mps> | spid.maxrev <mps> | spid.awx <scale> | spid.brakecap <pct> | spid.hys <mps> | spid.brakeslewup <pctps> | spid.brakeslewdown <pctps> | spid.brakehold <ms> | spid.brakedb <pct> | spid.target <signed_mps|off> | spid.save | spid.reset | spid.status | spid.trace [0-7] | spid.stream on [ms] | spid.stream off");
     return true;
   }
 

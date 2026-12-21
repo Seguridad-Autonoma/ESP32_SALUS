@@ -139,7 +139,7 @@ El PID lee ANGLE en una petición de dos bytes. El monitor auxiliar se retiró p
   - si Pi no esta fresca y RC esta fresco: `rc_throttle` -> objetivo `m/s` lineal (`0..100%` -> `0..4.17 m/s`).
 - En todos los casos ejecuta `speedPidCompute` con magnitud (`abs`) y resuelve el sentido con el relé (`FWD/REV`). Además de `NORMAL`, `OVERSPEED` y `FAILSAFE`, en avance puede usar `STALL_ASSIST` y `STALL_LOCKOUT` cuando el Hall queda stale bajo demanda.
 - Recuperación por estancamiento: tras las gracias Hall existentes, un candidato de estancamiento en avance entrega un único impulso limitado (`90 %`, `1200 ms` por defecto). Si Hall no vuelve, entra en `STALL_LOCKOUT` y corta tracción hasta soltar/reemitir la consigna o cambiar fuente/dirección. E-stop, freno y safety lock siempre tienen prioridad.
-- Overspeed: cuando `speed > target`, corta throttle (`0`) y aplica freno automático proporcional limitado por `overspeedBrakeMaxPercent`, con `deadband + hold + slew` para reducir chatter del servo de freno.
+- Overspeed: ante un exceso reduce potencia desde el primer ciclo. Ver [confirmación de excesos menores en avance Pi, freno y retención](SPID_ACCEL_PID.md#overspeed).
 - Arbitraje de freno: con Pi fresca aplica `max(brake_u8_pi, brake_overspeed_auto)`; en RC aplica `max(brake_rc_manual, brake_overspeed_auto)`; con `ESTOP` fuerza `100%`.
 - Datos viejos: si el snapshot supera 50 ms sin actualizar, fuerza 0 como entrada y cada 500 ms emite `[DRIVE] sin datos frescos` cuando el logging esta habilitado.
 - Logging: combina en un solo mensaje `[DRIVE]` los cambios de RC filtrado, duty y angulo de freno, reduciendo el ruido en Telnet.

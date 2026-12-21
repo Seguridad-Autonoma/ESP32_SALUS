@@ -17,12 +17,18 @@ uint16_t makeWord(uint8_t hi, uint8_t lo) { return (hi << 8) | lo; }
 #define IRAM_ATTR
 #define portENTER_CRITICAL_ISR(x)
 #define portEXIT_CRITICAL_ISR(x)
-struct {bool directionInverted;} g_config{};
+struct {bool directionInverted, activeLow; uint8_t pinA=26,pinB=27,pinC=14;} g_config{};
+int reads=0;
+struct {struct {operator uint32_t() const {++reads;return value;} uint32_t value;} in;} GPIO;
+void setPins(uint8_t v) {
+    GPIO.in.value=((v&1u)<<26)|((v&2u)<<26)|((v&4u)<<12);
+}
 uint8_t pins;
 uint32_t micros() {static uint32_t us; return us+=100;}
-uint8_t readHallMaskFromPins() {return pins;}
+
 """ + src[src.index('HallDetail g_detail'):src.index('portMUX_TYPE g_mux')]
-for signature in ('int8_t IRAM_ATTR hallMaskToSequenceIndex(',
+for signature in ('uint8_t IRAM_ATTR readHallMaskFromPins(',
+                  'int8_t IRAM_ATTR hallMaskToSequenceIndex(',
                   'int8_t IRAM_ATTR directionSignFromTransition(',
                   'void IRAM_ATTR onHallSensorChange('):
     code += definition(src, signature)
@@ -42,9 +48,18 @@ struct Drive {
     DriveDetail detail{};
 };
 int main(){
+    for (int low=0;low<=1;++low) {
+        g_config.activeLow=low;
+        for (int mask=0;mask<8;++mask) {
+            setPins(mask); reads=0;
+            assert(readHallMaskFromPins()==(low ? 7-mask : mask));
+            assert(reads==1);
+        }
+    }
+    g_config.activeLow=false;
     g_hallMask=1;
     for (uint8_t v: {5,4,4,0,7,1,6}) {
-        pins=v;
+        setPins(v);
         onHallSensorChange();
     }
     assert(g_detail.zero==1 && g_detail.seven==1 && g_detail.repeated==1);

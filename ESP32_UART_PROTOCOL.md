@@ -521,7 +521,8 @@ no genera tráfico. Se difiere el detalle si el puerto está ocupado.
   secuencia del evento (0 sin evento) y millis del evento.
 - Cuatro uint8 indican máscara actual, máscara anterior al evento, máscara
   posterior y contexto del evento. Bits 0–2 del contexto contienen Hall.
-  El nibble alto indica 0 sin bloqueo, 1 Hall inválido, 2 pérdida de pulsos
+  El nibble alto se emite en cero tras retirar los bloqueos Hall persistentes.
+  En registros previos indica 0 sin bloqueo, 1 Hall inválido, 2 pérdida de pulsos
   en marcha, 3 asistencia agotada o 4 asistencia interrumpida.
 - Bits 0 a 7 de máscara en orden ascendente indican Hall indisponible,
   estado inválido, salto inválido, bloqueo de tracción, ángulo indisponible,
