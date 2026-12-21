@@ -282,3 +282,23 @@ pareciendo reposo. La ausencia de flancos tampoco demuestra que el chasis
 se detuvo. Comprobar arranque lento, inversiones, inercia, pérdida de señal,
 cambio RC/UART, freno y parada de emergencia antes de autorizar uso físico.
 No se recalibraron ganancias, rampa ni curva PWM.
+
+### Lecturas Hall intermitentes en marcha · 21/12/2026
+
+La ISR descarta estados y saltos inválidos al calcular el período. Sus
+contadores alimentan el diagnóstico aunque el control pueda seguir operando.
+Si la tarea de tracción muestrea 000 o 111 en marcha ya establecida, admite
+el período válido anterior hasta 100 ms desde la última transición aceptada,
+dentro del límite normal de frescura. El plazo es provisional para banco.
+La anomalía no ordena frenar. La consigna de acelerador puede disminuir
+pero no aumentar hasta recibir otra transición válida con patrón correcto.
+La vuelta a neutro o salida del control de velocidad termina esa retención.
+
+La tolerancia requiere driver operativo, velocidad finita, giro observado
+y transiciones previas de la fuente activa. No habilita arranque desde cero,
+PWM de banco ni conmutación de relé. Mantiene las prioridades de freno,
+parada, dirección y seguridad. Con patrón inválido fuera de la ventana y
+demanda activa, se corta tracción y se exige el neutro de rearme indicado
+arriba. Con patrón plausible y pulsos ausentes en marcha se conserva el
+timeout Hall configurado. Un fallo breve puede quedar fuera de la ventana
+a muy baja velocidad. Medir períodos y ráfagas con carga antes de desplegar.

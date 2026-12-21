@@ -28,7 +28,8 @@ enum class DriveThrottleInhibitReason { kNone };
 bool quadBrakeApplyControl(int) { return false; }
 bool inhibited(bool owner, bool commandFromPwmOverride, bool directionValid,
                bool directionSwitching, int appliedBrakePercent, float speedTargetRawMps,
-               TractionGuard traction) {
+               TractionGuard traction, bool toleratedMask = false) {
+    int commandValue = 10;
     bool throttleInhibit = false;
     auto inhibitReason = DriveThrottleInhibitReason::kNone;
     auto speedControlSource = owner ? SpeedControlSource::kPiSpeedPid : SpeedControlSource::kNone;
@@ -47,6 +48,27 @@ int main() {
     guard.observe(10, true, false, true, false, false);
     assert(!guard.blocked);
     guard.observe(20, true, false, true, true, true);
+    assert(guard.tolerateMask(true, true, 100000));
+    assert(!guard.tolerateMask(true, true, 100001));
+    assert(!guard.tolerateMask(false, true, 10));
+    assert(!guard.tolerateMask(true, false, 10));
+    assert(!inhibited(true, false, false, false, 0, 1, guard, true));
+    assert(inhibited(true, false, false, true, 0, 1, guard, true));
+    assert(inhibited(true, false, false, false, 1, 1, guard, true));
+    guard.lastCommand = 25;
+    int cmd = 50;
+    guard.limitOnNoise(true, false, cmd);
+    assert(cmd == 25);
+    cmd = 12;
+    guard.limitOnNoise(true, false, cmd);
+    assert(cmd == 12);
+    guard.lastCommand = 12;
+    cmd = 50;
+    guard.limitOnNoise(false, false, cmd);
+    assert(cmd == 12);
+    cmd = 50;
+    guard.limitOnNoise(false, true, cmd);
+    assert(cmd == 50);
     guard.observe(530, true, false, true, false, false);
     assert(guard.blocked && inhibited(false, true, true, false, 0, 1, guard));
     guard.observe(540, false, true, true, false, false);

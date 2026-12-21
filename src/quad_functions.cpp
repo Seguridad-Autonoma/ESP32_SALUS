@@ -1526,7 +1526,14 @@ void taskQuadDriveControl(void* parameter) {
       rcSourceLatchedDebug = false;
     }
 
+    // Use the same sample for PID and output arbitration. Relay changes
+    // always require a valid raw mask, even when cruising bridges a glitch.
+    HallSpeedSnapshot speedSnapshot{};
+    const bool hallReady = hallSpeedGetSnapshot(speedSnapshot) && speedSnapshot.driverReady;
+    const bool directionValid = hallReady && speedSnapshot.hallMask > 0 && speedSnapshot.hallMask < 7;
+    bool toleratedMask = false;
     if (speedControlSource == SpeedControlSource::kNone) {
+      traction.awaitingEdge = false;
       traction.neutralPending = false;
       if (traction.assisted) traction.block(TractionGuard::InterruptedAssist);
       traction.assisted = false;
@@ -1624,15 +1631,15 @@ void taskQuadDriveControl(void* parameter) {
         speedTransitionCounterPrimed = false;
       }
 
-      HallSpeedSnapshot speedSnapshot{};
-      const bool speedOk = hallSpeedGetSnapshot(speedSnapshot) && speedSnapshot.driverReady &&
-                           speedSnapshot.hallMask > 0 && speedSnapshot.hallMask < 7 &&
-                           isfinite(speedSnapshot.speedMps);
       HallSpeedConfig speedCfg{};
       hallSpeedGetConfig(speedCfg);
       const uint32_t rpmTimeoutUs = (speedCfg.rpmTimeoutUs > 0U) ? speedCfg.rpmTimeoutUs : 500000U;
-      const float speedAbsMps = speedOk ? fabsf(speedSnapshot.speedMps) : 0.0f;
       const bool transitionStale = !speedSnapshot.hasTransition || speedSnapshot.transitionAgeUs > rpmTimeoutUs;
+      toleratedMask = !directionValid && hallReady && speedTargetRawMps > 0.05f &&
+                      traction.tolerateMask(speedPidSeenTransition, !transitionStale,
+                                            speedSnapshot.transitionAgeUs);
+      const bool speedOk = (directionValid || toleratedMask) && isfinite(speedSnapshot.speedMps);
+      const float speedAbsMps = speedOk ? fabsf(speedSnapshot.speedMps) : 0.0f;
       const bool speedEffectivelyStopped = speedOk &&
                                            speedAbsMps <= kSpeedPidStoppedMpsThreshold &&
                                            transitionStale;
@@ -1775,6 +1782,8 @@ void taskQuadDriveControl(void* parameter) {
       if (speedControlSource == SpeedControlSource::kRcSpeedPid && rcReentryHoldBlocksThrottle) {
         commandValue = 0;
       }
+      if (speedTargetRawMps <= 0.05f) traction.awaitingEdge = false;
+      traction.limitOnNoise(toleratedMask, directionValid && transitionFresh, commandValue);
       speedPidWasActive = true;
       lastSpeedControlSource = speedControlSource;
       lastSpeedTargetRawMps = speedTargetRawMps;
@@ -1814,11 +1823,8 @@ void taskQuadDriveControl(void* parameter) {
         requestDirection(QuadDriveDirection::kForward);
       }
     }
-    HallSpeedSnapshot directionHall{};
-    const bool directionValid = hallSpeedGetSnapshot(directionHall) && directionHall.driverReady &&
-                                directionHall.hallMask > 0 && directionHall.hallMask < 7;
-    if (!directionValid) directionHall.driverReady = false;
-    const bool stoppingReverse = updateDirectionState(sampleTick, directionHall);
+    if (!directionValid) speedSnapshot.driverReady = false;
+    const bool stoppingReverse = updateDirectionState(sampleTick, speedSnapshot);
     getDirectionState(driveDirection, directionSwitching, relayEnergized);
     // Never accumulate an effort with the output disconnected at the relay.
     if (directionSwitching || stoppingReverse) {
@@ -1867,12 +1873,13 @@ void taskQuadDriveControl(void* parameter) {
 
     const bool authorizedThrottle = commandFromPwmOverride ||
         (speedControlSource != SpeedControlSource::kNone && speedTargetRawMps > 0.05f);
-    if (!authorizedThrottle || !directionValid || traction.blocked || appliedBrakePercent > 0 ||
+    if (!authorizedThrottle || (!directionValid && !toleratedMask) || traction.blocked || appliedBrakePercent > 0 ||
         inhibitReason != DriveThrottleInhibitReason::kNone || directionSwitching) {
       throttleInhibit = true;
     }
     if (quadBrakeApplyControl(appliedBrakePercent)) throttleInhibit = true;
 
+    traction.lastCommand = throttleInhibit ? 0 : commandValue;
     QuadDriveRuntimeSnapshot driveRuntime = makeDriveRuntimeSnapshot(commandFromPwmOverride,
                                                                            speedControlSource,
                                                                            piFresh,

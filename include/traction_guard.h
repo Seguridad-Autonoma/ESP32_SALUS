@@ -6,6 +6,20 @@
 struct TractionGuard {
   bool moving = false;
   bool assisted = false;
+  int lastCommand = 0;
+  bool awaitingEdge = false;
+
+  // A bad electrical pattern does not erase the last accepted period.
+  // Only bridge an established run, never a launch, handover or relay change.
+  bool tolerateMask(bool running, bool recent, uint32_t ageUs) const {
+    return moving && running && recent && ageUs <= 100000U && !blocked && !assisted;
+  }
+
+  void limitOnNoise(bool tolerated, bool newGoodEdge, int& command) {
+    if (tolerated) awaitingEdge = true;
+    else if (newGoodEdge) awaitingEdge = false;
+    if (awaitingEdge && command > lastCommand) command = lastCommand;
+  }
   enum Reason : uint8_t { Clear, InvalidHall, LostInMotion, StallTimeout, InterruptedAssist };
   Reason blocked = Clear;
   void block(Reason why) { if (!blocked) blocked = why; }
