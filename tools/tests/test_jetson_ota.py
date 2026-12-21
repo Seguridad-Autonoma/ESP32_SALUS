@@ -22,12 +22,25 @@ class OtaTest(unittest.TestCase):
                                  [b"0 0 0 " + b"0"*32 + b"\n", b"999\n"])
                 udp.listen.assert_not_called()
 
-    def test_flash_requires_terminal(self):
-        with patch("sys.argv", ["jetson_ota.py", "flash"]), patch("sys.stdin.isatty", return_value=False), \
-                patch("subprocess.run") as run, patch("sys.stderr"):
-            with self.assertRaises(SystemExit):
-                jetson_ota.main()
-            run.assert_not_called()
+    def test_flash_without_terminal_or_confirmation(self):
+        import json
+
+        with patch("sys.argv", ["jetson_ota.py", "flash"]), \
+                patch("sys.stdin.isatty", return_value=False), \
+                patch.object(jetson_ota, "revision", return_value="abcdef01"), \
+                patch("shutil.which", return_value="pio"), \
+                patch("builtins.input", side_effect=AssertionError("unexpected prompt")), \
+                patch("getpass.getpass", return_value="test"), \
+                patch("pathlib.Path.read_text", side_effect=[
+                    r'-DWIFI_AP_PASS=\"test\" -DOTA_PASSWORD=\"test\"', "tool", "remote"]), \
+                patch("pathlib.Path.read_bytes", return_value=b"\xe9test"), \
+                patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(jetson_ota.main(), 0)
+            build, upload = run.call_args_list
+            self.assertEqual(build.args[0], ["pio", "run", "-e", "esp32dev-ota-ap"])
+            self.assertEqual(upload.args[0][0], "ssh")
+            self.assertEqual(json.loads(upload.kwargs["input"])["mode"], "flash")
 
     def test_hash_mismatch_blocks_upload(self):
         with self.assertRaisesRegex(RuntimeError, "SHA-256"):
