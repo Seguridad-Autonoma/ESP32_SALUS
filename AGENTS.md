@@ -5,6 +5,31 @@ UART con la Jetson, RC y failsafe. Registrar las pruebas HIL que correspondan.
 No flashear ni actuar sobre el hardware sin pedido explícito del operador
 y E-stop accesible. Preservar calibraciones y configuración persistida.
 
+## Iteraciones de prueba
+
+Para una prueba puntual, revisar rama y cambios locales, conservar el trabajo
+ajeno y verificar solo lo afectado. Si se pide un push a una rama de prueba,
+revisar el diff y los commits a publicar, informar qué se probó y subir sin
+esperar al CI. No exigir issue nuevo, PR ni suite completa para cada intento.
+Mantener el seguimiento del trabajo acordado y los controles de integración.
+
+Un pedido explícito cubre la operación indicada. Reutilizar los datos vigentes
+de la sesión para el mismo equipo y alcance. Si falta información, preguntar
+una sola vez por los puntos pendientes. Distinguir push, preparación en
+staging, activación y flasheo. Ninguno autoriza movimiento.
+
+«Reflasheá por OTA» ya solicita la carga y el reinicio normal de la placa.
+El pedido explícito es autorización suficiente. No pedir otra confirmación.
+Aplicar [las condiciones de mantenimiento](OTA_TELNET.md) con la información
+vigente de la sesión. Consultar solo si falta un dato de seguridad o cambió
+el equipo o su estado físico.
+
+Compilar solo el entorno elegido. El flujo OTA por Jetson ya compila.
+Para OTA usar un commit local con árbol limpio y base actualizada, sin exigir
+push ni PR. Revisar el impacto en
+UART, RC y failsafe. Reservar las pruebas HIL pertinentes para validar el
+cambio y respetar las verificaciones previas a habilitar movimiento.
+
 ## Issues y tablero de SALUS
 
 Usar el único [Project SALUS · Desarrollo y validación](https://github.com/orgs/Seguridad-Autonoma/projects/1)

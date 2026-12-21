@@ -80,15 +80,16 @@ actuadores. Actualizar la referencia con `git fetch origin main` y revisar
 origin/main local. La herramienta no consulta GitHub por sí sola.
 Para compilar sin SSH, red del robot ni escritura en placa, usar
 `python3 tools/jetson_ota.py build`. Registrar commit y SHA-256.
-Comparar el hash al confirmar flash y cancelar si cambió. Revisar compatibilidad de particiones y protocolo
+El pedido explícito autoriza la carga y el reinicio sin otra confirmación.
+El modo `flash` recompila y continúa directamente. Revisar compatibilidad de particiones y protocolo
 UART. Ejecutar únicamente si se quiere escribir y reiniciar la placa.
 
 ```bash
 python3 tools/jetson_ota.py flash
 ```
 
-Requiere `pio` local. Compila `esp32dev-ota-ap`, muestra SHA-256 y exige
-confirmación interactiva con FLASHEAR y los ocho primeros dígitos del commit. Envía el binario y el espota.py del framework por
+Requiere `pio` local. Compila `esp32dev-ota-ap`, muestra SHA-256. Se mantiene la
+autenticación sudo de la Jetson. Envía el binario y el espota.py del framework por
 SSH. En la Jetson verifica el hash, consulta AUTH y usa espota con retorno
 TCP al puerto 3233 de la IP Wi-Fi. El temporizador de respaldo es de 600 s
 en este modo. No cortar SSH ni la alimentación. Ante un error comprobar el
@@ -524,8 +525,8 @@ de movimiento y carga. `upload=enabled` indica permiso local. Comprobar además
 la conectividad y la autenticación con `python3 tools/jetson_ota.py auth`.
 
 La carga requiere clave OTA no vacía, partición alternativa separada y
-otadata de al menos 8192 bytes. El cliente sigue validando el hash y pidiendo
-confirmación interactiva. La nueva carga puede sobrescribir la copia anterior
+otadata de al menos 8192 bytes. El cliente valida el hash sin pedir confirmación interactiva.
+La nueva carga puede sobrescribir la copia anterior
 del otro slot. El servicio OTA de Arduino escribe la aplicación, no sustituye
 el bootloader ni la tabla. Si persiste NEW o UNDEFINED después de otra carga,
 esta versión vuelve a quedar inhibida. También puede ocurrir con una instalación
