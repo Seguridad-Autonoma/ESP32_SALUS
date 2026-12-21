@@ -18,3 +18,10 @@ SteeringInterlock::State steeringHealth() {
   portEXIT_CRITICAL(&healthLock);
   return state;
 }
+
+SteeringInterlock::State steeringHealthSnapshot() {
+  portENTER_CRITICAL(&healthLock);
+  const auto state = health.state;
+  portEXIT_CRITICAL(&healthLock);
+  return state;
+}

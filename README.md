@@ -203,7 +203,7 @@ El PID lee ANGLE en una petición de dos bytes. El monitor auxiliar se retiró p
   - Reversa por setpoint firmado (Pi/Telnet): `spid.target +v` (FWD), `spid.target -v` (REV), `spid.target 0|off` (FWD).
   - Reversa manual de banco: `drive.pwm on 0`, `drive.dir rev|fwd`, `drive.pwm <0..100>`, `drive.pwm off`.
     - Relé de reversa en `GPIO32`, activo en `LOW` (`ON=REV`, `OFF=FWD`; `LOW=REV`, `HIGH=FWD`).
-    - Conmutación segura con retardos `300ms + 300ms`; durante switching se inhibe tracción.
+    - Conmutación con retardos configurados y al menos 1 s de Hall válido sin flancos antes de accionar el relé en ambos sentidos; durante switching se inhibe tracción.
     - Al salir de `drive.pwm` o cerrar Telnet, fuerza automáticamente `FWD`.
     - RC usa `CH5` (AUX1) como solicitud de dirección: switch alto `REV`, switch bajo `FWD` (con histéresis y el mismo interlock de conmutación).
   - `exit` (alias `quit`, `logout`) cierra la sesion Telnet actual.

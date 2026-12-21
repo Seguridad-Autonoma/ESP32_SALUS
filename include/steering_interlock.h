@@ -6,10 +6,11 @@
 struct SteeringInterlock {
   enum State : uint8_t { Starting, Ready, Holding, SensorTrip, StaleTrip };
   static constexpr uint32_t maxGapMs = 120;
+  static constexpr uint32_t faultWindowMs = 1000;
   State state = Starting;
-  uint32_t last = 0, faultAt = 0;
-  uint8_t good = 0;
-  bool seen = false, recentFault = false, qualified = false;
+  uint32_t last = 0, faultAt = 0, previousFaultAt = 0;
+  uint8_t good = 0, faultCount = 0;
+  bool seen = false, qualified = false;
 
   static bool tripped(State s) { return s == SensorTrip || s == StaleTrip; }
   static bool fullBrake(State s) { return s == Starting || tripped(s); }
@@ -17,7 +18,7 @@ struct SteeringInterlock {
   State check(uint32_t now) {
     if (!tripped(state) && seen && uint32_t(now - last) >= maxGapMs)
       state = StaleTrip;
-    if (!tripped(state) && recentFault && state != Ready && uint32_t(now - faultAt) >= maxGapMs)
+    if (!tripped(state) && faultCount && state != Ready && uint32_t(now - faultAt) >= maxGapMs)
       state = SensorTrip;
     return state;
   }
@@ -27,10 +28,17 @@ struct SteeringInterlock {
     if (tripped(check(now))) return;
     seen = true;
     last = now;
-    if (recentFault && uint32_t(now - faultAt) >= 1000) recentFault = false;
+    // Keep only the two most recent rejections in a sliding 1 s window.
+    // Expire on every sample so millis() rollover cannot revive an old fault.
+    if (faultCount && uint32_t(now - faultAt) >= faultWindowMs) faultCount = 0;
+    if (faultCount == 2 && uint32_t(now - previousFaultAt) >= faultWindowMs) faultCount = 1;
     if (result == AngleGuard::Fault) {
-      if (recentFault) { state = SensorTrip; return; }
-      recentFault = true;
+      if (faultCount == 2 || (faultCount && state != Ready)) {
+        state = SensorTrip;
+        return;
+      }
+      previousFaultAt = faultAt;
+      ++faultCount;
       faultAt = now;
       good = 0;
     } else if (good < 3) {
@@ -47,3 +55,5 @@ struct SteeringInterlock {
 
 void reportSteeringSample(AngleGuard::Result result);
 SteeringInterlock::State steeringHealth();
+// Passive copy for telemetry. Only control tasks evaluate deadlines.
+SteeringInterlock::State steeringHealthSnapshot();

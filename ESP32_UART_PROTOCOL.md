@@ -5,7 +5,7 @@ Documento canónico del protocolo UART entre ESP32 y Raspberry Pi para control y
 ## Estado de versión
 
 - Protocolo: `SALUS-UART-ESP32-RPI-V2`
-- Fecha de actualización: `2026-06-30`
+- Fecha de actualización: `2026-12-21`
 - Fuente de verdad: `/home/leo/codigo/aeye-ros-workspace/src/sensores/ESP32_UART_PROTOCOL.md`
 - Espejos obligatorios:
   - `/home/leo/codigo/ESP32_SALUS/ESP32_UART_PROTOCOL.md`
@@ -94,7 +94,7 @@ Codificación de campos:
   - `10`: RC
   - `11`: TEL
 - bit6: `OVERSPEED_ACTIVE`
-- bit7: reservado
+- bit7: alerta de sensores o bloqueo de tracción (ver extensión 0xF3)
 
 ## 3. CRC
 
@@ -162,7 +162,7 @@ Ejemplo:
 ## Retiro de la medición de batería (2026-10-01)
 
 El firmware ya no muestrea GPIO34 ni emite la antigua trama de batería `0x56`.
-El UART mantiene exclusivamente los contratos de comando `0xAA` y telemetría de
+El UART mantiene los contratos de comando `0xAA` y telemetría de
 control `0x55`, sin cambio de versión, tamaños, CRC ni unidades. La Jetson mide
 la batería con su backend BMS RS485/USB. Los consumidores ADC antiguos quedan
 sin mediciones; deben usar la nueva fuente externa.
@@ -396,9 +396,14 @@ La tarea de tracción consulta el estado local incluso sin sesión adaptativa.
 Al inicializar los servos ordena freno completo. Exige tres lecturas válidas
 antes de permitir tracción. Una primera muestra rechazada corta el acelerador
 en la siguiente decisión de salida sin reducir la demanda de freno existente.
-Un segundo rechazo en menos de 1000 ms, no recuperar la lectura en 120 ms o
-un intervalo de 120 ms sin muestras tras la primera bloquean la tracción y
-ordenan 100 % de freno. La tarea de tracción evalúa el plazo independientemente
+Tras tres muestras aceptadas y retorno a Ready antes de 120 ms, un segundo
+rechazo aislado admite otra recuperación. A 30 ms por ciclo, cada pausa
+nominal dura 90 ms. El puente de dirección permanece detenido mientras
+la lectura es inválida o está en estabilización durante el control normal.
+Un rechazo antes de recuperar Ready, tres rechazos en una ventana móvil
+menor a 1000 ms entre primero y tercero, falta de recuperación en 120 ms
+o un intervalo de 120 ms sin muestras tras la primera bloquean la tracción
+y ordenan 100 % de freno. A los 1000 ms exactos expira el primer rechazo. La tarea de tracción evalúa el plazo independientemente
 del PID. Los tiempos no incluyen planificación de la tarea ni respuesta del servo.
 
 El diagnóstico pid.loss incluye interlock (0 arranque, 1 habilitable, 2 espera,
@@ -412,6 +417,7 @@ El bloqueo no sobrevive a una pérdida de alimentación. No detecta un valor
 fijo plausible ni sustituye protección física ante fallo de la tarea de
 tracción o de los actuadores. No se añade tráfico UART.
 
+Ver el [estudio de rearme supervisado](docs/AS5600_REARME.md).
 Simulación local con `python3 tools/tests/steering_interlock_regression.py`.
 Validar en banco desconexión, lectura anómala, inmovilización efectiva,
 recuperación aislada, retención ante órdenes nuevas y arranque con sensor ausente.
@@ -494,3 +500,78 @@ marcas de tiempo y salida es de 768 bytes fijos. No hay tarea ni transmisión
 periódica nueva. Con 128 muestras se necesitan 128 respuestas adicionales,
 unos 32 s adicionales como mínimo al ritmo de diagnóstico. Confirmar en banco
 carga, vencimientos, protección, persistencia tras reinicio y restauración.
+
+### Extensión de diagnóstico 0xF3 · 21/12/2026
+
+La recepción acepta 0xAA dentro de los datos y del CRC de una orden v2.
+Tras error de versión o CRC busca un sufijo viable para recuperar sincronismo.
+El bit 7 de estado en 0x55 indica máscara actual distinta de cero. Un cero
+aislado no certifica que el emisor soporte diagnóstico.
+
+La ESP32 envía como máximo una extensión cada 500 ms, después del control,
+con TX libre, sin OTA ni respuesta de dirección pendiente. Son 43 bytes,
+hasta 86 B/s extra (0,75 % de TX a 115200 8N1). La consulta desde ROS
+no genera tráfico. Se difiere el detalle si el puerto está ocupado.
+
+- Cabecera 0xF3 seguida de 21 bytes codificados en 42 símbolos. Por byte
+  se transmite primero 0x60 OR nibble alto, después 0x60 OR nibble bajo.
+- Cuerpo decodificado de 20 bytes little endian `<IIIIBBBB` y un CRC
+  calculado como en v2 sobre esos 20 bytes sin cabecera ni codificación.
+- Cuatro uint32 indican identificador aleatorio de arranque, millis de envío,
+  secuencia del evento (0 sin evento) y millis del evento.
+- Cuatro uint8 indican máscara actual, máscara anterior al evento, máscara
+  posterior y contexto del evento. Bits 0–2 del contexto contienen Hall.
+  El nibble alto indica 0 sin bloqueo, 1 Hall inválido, 2 pérdida de pulsos
+  en marcha, 3 asistencia agotada o 4 asistencia interrumpida.
+- Bits 0 a 7 de máscara en orden ascendente indican Hall indisponible,
+  estado inválido, salto inválido, bloqueo de tracción, ángulo indisponible,
+  retención o disparo del sensor de dirección, dirección vencida y ambos
+  finales de carrera activos. Los incrementos de contadores de estado y salto
+  inválidos mantienen su alerta un segundo desde la última detección.
+
+Se muestrean cambios en la tarea TX. La RAM retiene 32 cambios de máscara.
+Se alternan novedades y repetición del historial. Con enlace libre y sin
+nuevos cambios una vuelta demora unos 16 s. Puede haber huecos por reinicio,
+sobrescritura, cambios entre muestras o falta de capacidad de transmisión.
+Instalar primero el receptor de salus_robot. Validar en banco antes de uso real.
+
+### Muestreo pasivo de tracción 0xF4 · candidato de banco
+
+Una trama de 99 bytes contiene 0xF4, 48 bytes de datos y CRC v2 sobre los
+datos. Se codifican los 49 bytes posteriores a la cabecera en dos nibbles
+por byte como en 0xF3. Orden little endian. El control 0x55 sale primero y
+tienen prioridad las respuestas de dirección y 0xF3. Solo se agrega la
+muestra con TX libre, sin OTA y con snapshots de Hall y tracción disponibles.
+Periodo mínimo 125 ms con consigna, conmutación, pulsos recientes o incremento
+de errores. En reposo se espacia a 2 s. Sin retransmisión ni confirmación.
+
+| Offset | Contenido |
+|---|---|
+| 0, 4 | uint32 arranque y millis de muestreo TX |
+| 8, 10 | uint16 secuencia y períodos Hall aceptados |
+| 12, 14, 16, 18 | uint16 acumulados de repeticiones válidas de patrón 1–6, 000, 111 y saltos rechazados |
+| 20 | Último rechazo, máscara anterior en bits 3–5 y nueva en 0–2 |
+| 21, 23 | uint16 edad del rechazo en ms y último período válido en µs. 65535 indica saturación |
+| 25, 27 | int16 consigna firmada tras límites y magnitud de rampa en mm/s |
+| 29, 31 | int16 magnitudes medida y filtrada del lazo en cm/s |
+| 33–38 | Dos pares P/I y D/base en décimas de punto porcentual, 12 bits con signo por valor, primer valor en los 12 bits bajos de cada grupo de 3 bytes |
+| 39, 40, 41 | Duty LEDC ordenado 0–255, orden de freno en %, ángulo centrado int8 en grados |
+| 42 | Bits 0–7 de inhibición, conmutación, relé REV, saturación, integral limitada, feedback aceptado, asistencia de arranque y asistencia de atasco |
+| 43, 44 | Estado 0x55 y modo SpeedPidMode |
+| 45, 46, 47 | Generación del contador Hall, edad de la muestra de control en ms limitada a 255, máscara Hall de TX |
+
+El mínimo representable de los valores con signo indica dato no disponible.
+Las magnitudes solo caracterizan el PID cuando ese controlador está activo.
+El registro de la ISR conserva máscara y marca del último rechazo y contadores,
+sin modificar el criterio del filtro. 000 y 111 tienen prioridad sobre repetición.
+Un salto puede corresponder al retorno desde un estado inválido. No atribuir un
+fallo a un pin con esta evidencia. Interpretar el último rechazo solo con un
+incremento reciente de contador. No se reconstruyen todos los flancos de una ráfaga.
+
+A 115200 8N1, la extensión añade como máximo 792 B/s sostenidos en actividad,
+49,5 B/s en reposo estable. Control y extensión juntos ocupan 9,29 ms de cable
+en un ciclo de 10 ms. No se espera a que se vacíe TX. Validar margen en banco,
+jitter, pila y descartes antes de integrar. El límite sostenido calculado con
+0x55, 0xF3 y 0xF4 es 1678 B/s, 14,57 % de TX, sin mantenimiento ni otros logs.
+Instalar primero el receptor y verificar el emparejamiento de revisión.
+No cambia el PID, la política de tracción ni la calibración.

@@ -83,10 +83,10 @@ Accion:
 
 ### `STALL_ASSIST` y `STALL_LOCKOUT`
 
-Solo en avance, cuando el backend Hall está listo pero se agota la gracia sin transiciones, el firmware interpreta el caso como posible estancamiento bajo carga. No puede distinguirlo de un Hall desconectado.
+Solo para arranque en avance sin giro previo observado, cuando el backend Hall está listo pero se agota la gracia sin transiciones, el firmware interpreta el caso como posible estancamiento bajo carga. No puede distinguirlo de un Hall desconectado.
 
 - `STALL_ASSIST`: aplica un único impulso con `stallAssistThrottlePercent` durante `stallAssistWindowMs`, respetando el slew de throttle. Si vuelve una transición Hall, regresa a `NORMAL` inmediatamente.
-- `STALL_LOCKOUT`: si vence el impulso sin Hall, corta throttle y marca failsafe hasta que la consigna vuelva a cero o cambie la fuente/dirección. No hay reintentos automáticos.
+- `STALL_LOCKOUT`: si vence el impulso sin Hall, corta throttle. La tarea de tracción conserva el bloqueo incluso al resetear el PID o perder la fuente. El rearme requiere una fuente de velocidad activa en neutro (hasta 0,05 m/s), sin retención RC, con Hall válido y pulsos vencidos durante 1 s continuo.
 - E-stop, freno, safety lock RC y conmutación de reversa tienen prioridad sobre el asistente.
 
 ### `NORMAL`
@@ -261,7 +261,7 @@ Campos de `spid.status` para tuning:
 6. Recuperación Hall estancado
 - Con consigna de avance, mantener Hall sin transiciones por más de las gracias de feedback.
 - Esperado: `mode=STALL_ASSIST` durante la ventana configurada y luego `mode=STALL_LOCKOUT`, `throttle=0`, `failsafe=Y`.
-- Al devolver Hall durante `STALL_ASSIST`, esperado: retorno a `NORMAL`. Tras `STALL_LOCKOUT`, soltar/reemitir la consigna para rearmar.
+- Al devolver Hall durante `STALL_ASSIST`, esperado: retorno a `NORMAL`. Tras `STALL_LOCKOUT`, mantener el neutro según la condición de rearme antes de reemitir la consigna. Un flanco aislado sin velocidad suficiente puede dejar la tracción bloqueada.
 
 ## Limitación de patinaje
 
@@ -272,3 +272,33 @@ Los tres Hall miden velocidad de motor/transmisión. Una rueda que patina puede 
 - Se documenta el comportamiento actual del branch local.
 - La fuente de verdad tecnica es el codigo (`speed_pid.cpp`, `main.cpp`, `ota_telnet.cpp`).
 - No hay cambios de API publica en esta implementacion de documentacion.
+
+### Límites para validar en banco · 21/12/2026
+
+Sin consigna activa se borra la cola del acelerador. En marcha con demanda,
+la pérdida de pulsos tras vencer la ventana Hall bloquea la tracción.
+Un Hall que mantiene un patrón plausible desde el arranque puede seguir
+pareciendo reposo. La ausencia de flancos tampoco demuestra que el chasis
+se detuvo. Comprobar arranque lento, inversiones, inercia, pérdida de señal,
+cambio RC/UART, freno y parada de emergencia antes de autorizar uso físico.
+No se recalibraron ganancias, rampa ni curva PWM.
+
+### Lecturas Hall intermitentes en marcha · 21/12/2026
+
+La ISR descarta estados y saltos inválidos al calcular el período. Sus
+contadores alimentan el diagnóstico aunque el control pueda seguir operando.
+Si la tarea de tracción muestrea 000 o 111 en marcha ya establecida, admite
+el período válido anterior hasta 100 ms desde la última transición aceptada,
+dentro del límite normal de frescura. El plazo es provisional para banco.
+La anomalía no ordena frenar. La consigna de acelerador puede disminuir
+pero no aumentar hasta recibir otra transición válida con patrón correcto.
+La vuelta a neutro o salida del control de velocidad termina esa retención.
+
+La tolerancia requiere driver operativo, velocidad finita, giro observado
+y transiciones previas de la fuente activa. No habilita arranque desde cero,
+PWM de banco ni conmutación de relé. Mantiene las prioridades de freno,
+parada, dirección y seguridad. Con patrón inválido fuera de la ventana y
+demanda activa, se corta tracción y se exige el neutro de rearme indicado
+arriba. Con patrón plausible y pulsos ausentes en marcha se conserva el
+timeout Hall configurado. Un fallo breve puede quedar fuera de la ventana
+a muy baja velocidad. Medir períodos y ráfagas con carga antes de desplegar.

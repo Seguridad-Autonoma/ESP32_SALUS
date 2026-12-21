@@ -991,7 +991,10 @@ bool speedPidCompute(float targetRawMps,
     // En FAILSAFE se conserva corte inmediato.
     const float throttleUpStep = config.throttleSlewUpPctPerSec * dtSeconds;
     const float throttleDownStep = config.throttleSlewDownPctPerSec * dtSeconds;
-    if (throttleRawPercent > throttleFilteredPercent) {
+    if (!requestActiveNow) {
+      throttleRawPercent = 0.0f;
+      throttleFilteredPercent = 0.0f;
+    } else if (throttleRawPercent > throttleFilteredPercent) {
       const float delta = throttleRawPercent - throttleFilteredPercent;
       throttleFilteredPercent += (delta < throttleUpStep) ? delta : throttleUpStep;
     } else if (throttleRawPercent < throttleFilteredPercent) {
