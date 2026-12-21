@@ -7,6 +7,10 @@ from uart_tx_no_battery_regression import ROOT, definition
 
 src = (ROOT / 'src/hall_speed.cpp').read_text()
 code = r"""
+// Reproduce the Arduino.h macro present in the PlatformIO build.
+#include <stdint.h>
+uint16_t makeWord(uint8_t hi, uint8_t lo) { return (hi << 8) | lo; }
+#define word(...) makeWord(__VA_ARGS__)
 #include "traction_trace.h"
 #include <cassert>
 #include <cstdio>
@@ -62,6 +66,20 @@ int main(){
     assert(trace.due(1125,h,d));
     for(unsigned char b : wire) printf("%02x",b);
     puts("");
+    auto read16 = [&](int offset) {
+        auto byteAt = [&](int i) {
+            return ((wire[1+2*i] & 15) << 4) | (wire[2+2*i] & 15);
+        };
+        return byteAt(offset) | (byteAt(offset+1) << 8);
+    };
+    assert(read16(0)==123 && read16(4)==1000 && read16(8)==1);
+    assert(read16(10)==17 && read16(12)==1 && read16(14)==1);
+    assert(read16(16)==1 && read16(18)==2 && read16(23)==5310);
+    assert(int16_t(read16(25))==-1200 && read16(27)==1100);
+    assert(read16(29)==39 && read16(31)==35);
+    trace.encode(wire,0x1234abcd,0x56789abc,4700,h,d,0x19,-2010,crc8_maxim);
+    assert(read16(0)==0xabcd && read16(2)==0x1234);
+    assert(read16(4)==0x9abc && read16(6)==0x5678 && read16(8)==2);
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

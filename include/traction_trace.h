@@ -44,22 +44,23 @@ struct TractionTrace {
     const auto& x = drive.detail;
     const auto& e = h.detail;
     uint8_t raw[Body + 1]{};
-    auto word = [&](int n, uint16_t val) {
+    // Arduino.h defines word(...) as makeWord(...), which would discard these writes.
+    auto putU16LE = [&](int n, uint16_t val) {
       raw[n] = uint8_t(val);
       raw[n+1] = uint8_t(val >> 8);
     };
-    word(0, boot); word(2, boot >> 16);
-    word(4, now); word(6, now >> 16);
-    word(8, ++seq); word(10, h.transitionsOk);
-    word(12, e.repeated); word(14, e.zero); word(16, e.seven); word(18, jumps);
+    putU16LE(0, boot); putU16LE(2, boot >> 16);
+    putU16LE(4, now); putU16LE(6, now >> 16);
+    putU16LE(8, ++seq); putU16LE(10, h.transitionsOk);
+    putU16LE(12, e.repeated); putU16LE(14, e.zero); putU16LE(16, e.seven); putU16LE(18, jumps);
     raw[20] = e.edge;
     const uint32_t age = uint32_t(us - e.lastUs) / 1000U;
-    word(21, age < 65535 ? age : 65535);
-    word(23, h.transitionPeriodUs < 65535 ? h.transitionPeriodUs : 65535);
-    word(25, quant(drive.speedTargetSignedMps * 1000, 32767));
-    word(27, quant(x.ramp * 1000, 32767));
-    word(29, quant(x.raw * 100, 32767));
-    word(31, quant(x.filtered * 100, 32767));
+    putU16LE(21, age < 65535 ? age : 65535);
+    putU16LE(23, h.transitionPeriodUs < 65535 ? h.transitionPeriodUs : 65535);
+    putU16LE(25, quant(drive.speedTargetSignedMps * 1000, 32767));
+    putU16LE(27, quant(x.ramp * 1000, 32767));
+    putU16LE(29, quant(x.raw * 100, 32767));
+    putU16LE(31, quant(x.filtered * 100, 32767));
     // Two signed 12-bit values in three bytes, resolution 0.1 percentage point.
     auto pair = [&](int offset, float a, float b) {
       uint16_t lo = uint16_t(quant(a * 10, 2047)) & 4095;
