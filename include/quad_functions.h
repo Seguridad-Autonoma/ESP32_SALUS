@@ -119,6 +119,7 @@ enum class QuadDriveControlSource : uint8_t {
 };
 
 struct QuadDriveRuntimeSnapshot {
+  uint8_t tractionBlockReason;
   bool valid;
   QuadDriveControlSource source;
   bool piFresh;

@@ -44,7 +44,17 @@ using TickType_t = uint32_t;
 constexpr int portTICK_PERIOD_MS = 1;
 constexpr TickType_t pdMS_TO_TICKS(int value) { return value; }
 struct PiCommsConfig { TickType_t txTaskPeriod; int uartNum; };
-struct HallSpeedSnapshot {};
+#include "sensor_history.h"
+struct HallSpeedSnapshot {
+    uint8_t hallMask = 1;
+    uint32_t transitionsInvalidJump = 0, transitionsInvalidState = 0;
+};
+enum class SteeringInterlock { Ready, Holding, StaleTrip, SensorTrip };
+SteeringInterlock steeringHealthSnapshot() { return SteeringInterlock::Ready; }
+uint32_t esp_random() { return 123; }
+constexpr uint16_t kSpeedTelemetryNotAvailable = 65535;
+constexpr int16_t kSteerTelemetryNotAvailable = INT16_MIN;
+unsigned healthFrames = 0;
 enum class SystemDiagTaskId { kPiUartTx };
 constexpr uint8_t kHeaderTx = 0x55;
 constexpr size_t kTxFrameSize = 8;
@@ -70,20 +80,27 @@ uint32_t micros() { return ticks * 1000; }
 void broadcastIf(bool, const char*) {}
 void vTaskDelete(void*) {}
 bool hallSpeedGetSnapshot(HallSpeedSnapshot&) { return frames.size() % 2 == 0; }
-uint8_t encodeStatusFlags() { return frames.size() % 2 == 0 ? 0x21 : 0x07; }
+uint8_t encodeStatusFlags(uint8_t&, uint8_t& brake, uint8_t&) {
+    brake = frames.size() % 2 == 0 ? 20 : 100;
+    return frames.size() % 2 == 0 ? 0x21 : 0x07;
+}
 uint16_t encodeSpeedTelemetryFromHall(const HallSpeedSnapshot&, bool ok) {
     return ok ? 123 : 0xFFFF;
 }
-int16_t encodeSteerTelemetryCentered() {
+int16_t encodeSteerTelemetryCentered(uint8_t&) {
     return frames.size() % 2 == 0 ? -123 : INT16_MIN;
 }
-uint8_t encodeAppliedBrakePercent() { return frames.size() % 2 == 0 ? 20 : 100; }
+
 void recordHallTelemetryCapture(const HallSpeedSnapshot&, bool, uint32_t, uint32_t, uint16_t) {}
 void logHallTelemetryTrace(const HallSpeedSnapshot&, bool, uint32_t, uint32_t, uint16_t) {}
 void logTxFrame(const PiCommsConfig&, uint8_t, uint16_t, int16_t, uint8_t, TickType_t) {}
 void systemDiagReportLoop(SystemDiagTaskId, uint32_t, uint32_t, bool, bool) {}
 int uart_write_bytes(int, const char* data, size_t size) {
-    assert(size == 8 || (diagnostics && size == 33));
+    if (size == 8 + SensorHistory::WireSize) {
+        assert(!diagnostics && ticks % 500 && static_cast<uint8_t>(data[8]) == 0xF3);
+        for (size_t i = 9; i < size; ++i) assert((data[i] & 0xf0) == 0x60);
+        ++healthFrames;
+    } else assert(size == 8 || (diagnostics && size == 33));
     if (size == 33) {
         assert(static_cast<uint8_t>(data[8]) == 0xF2);
         ++diagnosticFrames;
@@ -113,7 +130,7 @@ int main() {
             assert(f[1] == 0x21 && f[2] == 123 && f[3] == 0);
             assert(f[4] == 0x85 && f[5] == 0xFF && f[6] == 20);
         } else {
-            assert(f[1] == 0x07 && f[2] == 0xFF && f[3] == 0xFF);
+            assert(f[1] == 0x87 && f[2] == 0xFF && f[3] == 0xFF);
             assert(f[4] == 0 && f[5] == 0x80 && f[6] == 100);
         }
         // Independent polynomial division, preserving the existing non-reflected 0x31 wire CRC.
@@ -126,13 +143,14 @@ int main() {
                 remainder ^= uint64_t{0x131} << (bit - 8);
         assert(f[7] == remainder);
     }
+    assert(healthFrames == 3);
     const auto baseline = frames;
     frames.clear();
     ticks = 0;
     diagnostics = true;
     try { taskPiCommsTx(&cfg); } catch (const Done&) {}
     assert(frames == baseline);
-    assert(diagnosticFrames == 4);
+    assert(diagnosticFrames == 4 && healthFrames == 3);
 }
 '''
     with tempfile.TemporaryDirectory(prefix='esp32-uart-regression-') as directory:
@@ -140,7 +158,7 @@ int main() {
         (path / 'check.cpp').write_text(stubs + '\n' + definition(source, 'uint8_t crc8_maxim(')
                                       + '\n' + definition(source, 'void taskPiCommsTx(')
                                       + '\n' + check)
-        subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+        subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'include'),
                         str(path / 'check.cpp'), '-o', str(path / 'check')], check=True)
         subprocess.run([str(path / 'check')], check=True)
     print('PASS: 200 TX cycles; identical control frames with diagnostics off/on and busy-TX deferral')

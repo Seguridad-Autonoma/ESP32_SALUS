@@ -47,3 +47,5 @@ struct SteeringInterlock {
 
 void reportSteeringSample(AngleGuard::Result result);
 SteeringInterlock::State steeringHealth();
+// Passive copy for telemetry. Only control tasks evaluate deadlines.
+SteeringInterlock::State steeringHealthSnapshot();

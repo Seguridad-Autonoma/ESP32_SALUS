@@ -1,6 +1,9 @@
 #include "ota_guard.h"
 #include "steering_diagnostics.h"
 #include "pi_comms.h"
+#include "sensor_history.h"
+#include "steering_interlock.h"
+#include "esp_system.h"
 
 #include <array>
 #include <cstring>
@@ -120,8 +123,23 @@ struct FrameParser {
 
   void reset() { index = 0; }
 
+  void recover() {
+    for (size_t i = 1; i < kRxFrameSize; ++i) {
+      if (buffer[i] == kHeaderRx &&
+          (i + 1 == kRxFrameSize || (buffer[i + 1] >> 4) == kProtocolVersion)) {
+        index = kRxFrameSize - i;
+        std::memmove(buffer, buffer + i, index);
+        return;
+      }
+    }
+  }
+
   bool feed(uint8_t byte, uint8_t (&frame)[kRxFrameSize], bool& malformed) {
     malformed = false;
+    if (index == 1 && byte == kHeaderRx) {
+      malformed = true;  // impossible version, keep the new synchronizer
+      return false;
+    }
     if (index == 0) {
       if (byte == kHeaderRx) {
         buffer[0] = byte;
@@ -130,14 +148,7 @@ struct FrameParser {
       return false;
     }
 
-    if (byte == kHeaderRx && index > 0) {
-      // Nuevo header inesperado -> descartar trama parcial
-      malformed = true;
-      buffer[0] = byte;
-      index = 1;
-      return false;
-    }
-
+    // 0xAA is also legal payload and CRC. Only resync after validation.
     buffer[index++] = byte;
     if (index >= kRxFrameSize) {
       std::memcpy(frame, buffer, kRxFrameSize);
@@ -351,13 +362,14 @@ void logHallTelemetryTrace(const HallSpeedSnapshot& hall,
   EnviarMensajeTelnet(msg);
 }
 
-int16_t encodeSteerTelemetryCentered() {
+int16_t encodeSteerTelemetryCentered(uint8_t& faults) {
   PidRuntimeSnapshot pidSnapshot{};
   if (!pidGetRuntimeSnapshot(pidSnapshot) || !pidSnapshot.valid || !pidSnapshot.sensorValid ||
       !isfinite(pidSnapshot.measuredDeg)) {
     return kSteerTelemetryNotAvailable;
   }
 
+  if (pidSnapshot.limitLeftActive && pidSnapshot.limitRightActive) faults |= SensorHistory::LimitsConflict;
   const SteeringCalibrationData calibration = steeringCalibrationSnapshot();
   const float centerDeg = calibration.initialized ? calibration.adjustedCenterDeg : 0.0f;
   float centeredDeg = wrapAngleDegrees(pidSnapshot.measuredDeg - centerDeg);
@@ -394,7 +406,7 @@ uint8_t encodeDriveSource(QuadDriveControlSource source) {
   }
 }
 
-uint8_t encodeStatusFlags() {
+uint8_t encodeStatusFlags(uint8_t& faults, uint8_t& brake, uint8_t& reason) {
   uint8_t status = kStatusReady;
 
   QuadDriveRuntimeSnapshot driveSnapshot{};
@@ -402,6 +414,9 @@ uint8_t encodeStatusFlags() {
     return status;
   }
 
+  brake = driveSnapshot.appliedBrakePercent > 100 ? 100 : driveSnapshot.appliedBrakePercent;
+  reason = driveSnapshot.tractionBlockReason;
+  if (reason) faults |= SensorHistory::TractionBlocked;
   if (driveSnapshot.piEstopActive) {
     status |= kStatusEstopActive;
   }
@@ -420,17 +435,6 @@ uint8_t encodeStatusFlags() {
   }
 
   return status;
-}
-
-uint8_t encodeAppliedBrakePercent() {
-  QuadDriveRuntimeSnapshot driveSnapshot{};
-  if (!quadDriveGetRuntimeSnapshot(driveSnapshot) || !driveSnapshot.valid) {
-    return 0;
-  }
-  if (driveSnapshot.appliedBrakePercent > 100u) {
-    return 100u;
-  }
-  return driveSnapshot.appliedBrakePercent;
 }
 
 void logRxFrame(const PiCommsConfig& cfg, const PiRxState& state, TickType_t nowTick) {
@@ -780,6 +784,7 @@ void taskPiCommsRx(void* parameter) {
         const TickType_t nowTick = xTaskGetTickCount();
 
         if (crc != receivedCrc) {
+          parser.recover();
           portENTER_CRITICAL(&g_stateMux);
           g_rxState.framesCrcError++;
           portEXIT_CRITICAL(&g_stateMux);
@@ -789,6 +794,7 @@ void taskPiCommsRx(void* parameter) {
 
         const uint8_t version = static_cast<uint8_t>((frame[1] >> 4) & 0x0F);
         if (version != kProtocolVersion) {
+          parser.recover();
           portENTER_CRITICAL(&g_stateMux);
           g_rxState.framesVersionError++;
           portEXIT_CRITICAL(&g_stateMux);
@@ -855,6 +861,7 @@ void taskPiCommsTx(void* parameter) {
   const uint32_t expectedPeriodUs = static_cast<uint32_t>(period * portTICK_PERIOD_MS * 1000U);
   TickType_t lastWake = xTaskGetTickCount();
   uint32_t telemetryTxSequence = 0;
+  static SensorHistory history(esp_random());
   int64_t lastIterationStartUs = esp_timer_get_time();
 
   while (true) {
@@ -865,12 +872,25 @@ void taskPiCommsTx(void* parameter) {
     }
     lastIterationStartUs = iterationStartUs;
     if (g_initialized) {
-      const uint8_t status = encodeStatusFlags();
+      uint8_t faults = 0;
+      uint8_t brakePercent = 0, reason = 0;
+      uint8_t status = encodeStatusFlags(faults, brakePercent, reason);
       HallSpeedSnapshot hallSnapshot{};
       const bool hallSnapshotOk = hallSpeedGetSnapshot(hallSnapshot);
       const uint16_t speedTelemetry = encodeSpeedTelemetryFromHall(hallSnapshot, hallSnapshotOk);
-      const int16_t steerTelemetry = encodeSteerTelemetryCentered();
-      const uint8_t brakePercent = encodeAppliedBrakePercent();
+      const int16_t steerTelemetry = encodeSteerTelemetryCentered(faults);
+      const uint32_t nowMs = millis();
+      if (speedTelemetry == kSpeedTelemetryNotAvailable) faults |= SensorHistory::HallUnavailable;
+      else if (hallSnapshot.hallMask == 0 || hallSnapshot.hallMask >= 7) faults |= SensorHistory::HallInvalid;
+      if (steerTelemetry == kSteerTelemetryNotAvailable) faults |= SensorHistory::AngleUnavailable;
+      const auto steering = steeringHealthSnapshot();
+      if (steering == SteeringInterlock::StaleTrip) faults |= SensorHistory::AngleStale;
+      if (steering == SteeringInterlock::SensorTrip || steering == SteeringInterlock::Holding)
+        faults |= SensorHistory::AngleHolding;
+      const uint8_t context = (reason << 4) | (hallSnapshot.hallMask & 7);
+      history.observe(nowMs, faults, context, hallSnapshot.transitionsInvalidJump,
+                      hallSnapshot.transitionsInvalidState);
+      if (history.mask) status |= 0x80;
 
       uint8_t frame[kTxFrameSize];
       frame[0] = kHeaderTx;
@@ -889,6 +909,13 @@ void taskPiCommsTx(void* parameter) {
         uint8_t combined[kTxFrameSize + kSteeringWireSize];
         std::memcpy(combined, frame, kTxFrameSize);
         std::memcpy(combined + kTxFrameSize, diagnosticResponse, kSteeringWireSize);
+        uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(combined), sizeof(combined));
+      } else if (history.due(nowMs) && !otaGuard::active() &&
+                 !steeringDiagnosticReplyPending() && uart_wait_tx_done(cfg->uartNum, 0) == ESP_OK) {
+        // Sole UART writer, empty TX queue. One write, regular control first.
+        uint8_t combined[kTxFrameSize + SensorHistory::WireSize];
+        std::memcpy(combined, frame, kTxFrameSize);
+        history.encode(nowMs, combined + kTxFrameSize, crc8_maxim);
         uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(combined), sizeof(combined));
       } else {
         const int sent = uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(frame), sizeof(frame));

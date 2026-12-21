@@ -5,7 +5,7 @@ Documento canónico del protocolo UART entre ESP32 y Raspberry Pi para control y
 ## Estado de versión
 
 - Protocolo: `SALUS-UART-ESP32-RPI-V2`
-- Fecha de actualización: `2026-06-30`
+- Fecha de actualización: `2026-12-21`
 - Fuente de verdad: `/home/leo/codigo/aeye-ros-workspace/src/sensores/ESP32_UART_PROTOCOL.md`
 - Espejos obligatorios:
   - `/home/leo/codigo/ESP32_SALUS/ESP32_UART_PROTOCOL.md`
@@ -94,7 +94,7 @@ Codificación de campos:
   - `10`: RC
   - `11`: TEL
 - bit6: `OVERSPEED_ACTIVE`
-- bit7: reservado
+- bit7: alerta de sensores o bloqueo de tracción (ver extensión 0xF3)
 
 ## 3. CRC
 
@@ -162,7 +162,7 @@ Ejemplo:
 ## Retiro de la medición de batería (2026-10-01)
 
 El firmware ya no muestrea GPIO34 ni emite la antigua trama de batería `0x56`.
-El UART mantiene exclusivamente los contratos de comando `0xAA` y telemetría de
+El UART mantiene los contratos de comando `0xAA` y telemetría de
 control `0x55`, sin cambio de versión, tamaños, CRC ni unidades. La Jetson mide
 la batería con su backend BMS RS485/USB. Los consumidores ADC antiguos quedan
 sin mediciones; deben usar la nueva fuente externa.
@@ -494,3 +494,37 @@ marcas de tiempo y salida es de 768 bytes fijos. No hay tarea ni transmisión
 periódica nueva. Con 128 muestras se necesitan 128 respuestas adicionales,
 unos 32 s adicionales como mínimo al ritmo de diagnóstico. Confirmar en banco
 carga, vencimientos, protección, persistencia tras reinicio y restauración.
+
+### Extensión de diagnóstico 0xF3 · 21/12/2026
+
+La recepción acepta 0xAA dentro de los datos y del CRC de una orden v2.
+Tras error de versión o CRC busca un sufijo viable para recuperar sincronismo.
+El bit 7 de estado en 0x55 indica máscara actual distinta de cero. Un cero
+aislado no certifica que el emisor soporte diagnóstico.
+
+La ESP32 envía como máximo una extensión cada 500 ms, después del control,
+con TX libre, sin OTA ni respuesta de dirección pendiente. Son 43 bytes,
+hasta 86 B/s extra (0,75 % de TX a 115200 8N1). La consulta desde ROS
+no genera tráfico. Se difiere el detalle si el puerto está ocupado.
+
+- Cabecera 0xF3 seguida de 21 bytes codificados en 42 símbolos. Por byte
+  se transmite primero 0x60 OR nibble alto, después 0x60 OR nibble bajo.
+- Cuerpo decodificado de 20 bytes little endian `<IIIIBBBB` y un CRC
+  calculado como en v2 sobre esos 20 bytes sin cabecera ni codificación.
+- Cuatro uint32 indican identificador aleatorio de arranque, millis de envío,
+  secuencia del evento (0 sin evento) y millis del evento.
+- Cuatro uint8 indican máscara actual, máscara anterior al evento, máscara
+  posterior y contexto del evento. Bits 0–2 del contexto contienen Hall.
+  El nibble alto indica 0 sin bloqueo, 1 Hall inválido, 2 pérdida de pulsos
+  en marcha, 3 asistencia agotada o 4 asistencia interrumpida.
+- Bits 0 a 7 de máscara en orden ascendente indican Hall indisponible,
+  estado inválido, salto inválido, bloqueo de tracción, ángulo indisponible,
+  retención o disparo del sensor de dirección, dirección vencida y ambos
+  finales de carrera activos. Los incrementos de contadores de estado y salto
+  inválidos mantienen su alerta un segundo desde la última detección.
+
+Se muestrean cambios en la tarea TX. La RAM retiene 32 cambios de máscara.
+Se alternan novedades y repetición del historial. Con enlace libre y sin
+nuevos cambios una vuelta demora unos 16 s. Puede haber huecos por reinicio,
+sobrescritura, cambios entre muestras o falta de capacidad de transmisión.
+Instalar primero el receptor de salus_robot. Validar en banco antes de uso real.
