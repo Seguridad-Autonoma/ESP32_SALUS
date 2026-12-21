@@ -9,6 +9,15 @@ namespace {
 
 constexpr float kOutputMinPercent = 0.0f;
 constexpr float kOutputMaxPercent = 100.0f;
+constexpr float kMinorOverspeedLimitMps = 0.05f;
+constexpr float kOverspeedConfirmSec = 0.240f;
+constexpr float kMinorReductionPctPerSec = 40.0f;
+
+// Protected by g_speedPidMux. Keep only completed episodes, even across PI resets.
+SpeedTraceSample history[kSpeedTraceSize]{};
+SpeedTraceEvent episodes[kSpeedTraceEvents]{};
+unsigned cursor = 0, availableSamples = 0, nextEpisode = 0;
+uint32_t episodeId = 0;
 
 constexpr float kMinKp = 0.0f;
 constexpr float kMaxKp = 500.0f;
@@ -151,6 +160,7 @@ struct SpeedPidState {
   float feedbackLaunchGraceRemainingSec = 0.0f;
   float stallAssistRemainingSec = 0.0f;
   float overspeedHoldRemainingSec = 0.0f;
+  float minorOverspeedSec = 0.0f;
   float prevMeasuredMpsForDerivative = 0.0f;
   float derivativeFiltered = 0.0f;
   bool derivativePrimed = false;
@@ -300,6 +310,8 @@ bool validateConfig(const SpeedPidConfig& config) {
 }
 
 void resetControlTermsLocked() {
+  availableSamples = 0;
+  g_state.minorOverspeedSec = 0.0f;
   g_state.integralTerm = 0.0f;
   g_state.prevError = 0.0f;
   g_state.firstRun = true;
@@ -496,6 +508,14 @@ bool persistToNvs(const SpeedPidTunings& tunings, const SpeedPidConfig& config) 
 
 }  // namespace
 
+bool speedPidTrace(unsigned age, SpeedTraceEvent& event) {
+  if (age >= kSpeedTraceEvents) return false;
+  portENTER_CRITICAL(&g_speedPidMux);
+  event = episodes[(nextEpisode + kSpeedTraceEvents - 1 - age) % kSpeedTraceEvents];
+  portEXIT_CRITICAL(&g_speedPidMux);
+  return event.count != 0;
+}
+
 const char* speedPidModeText(SpeedPidMode mode) {
   switch (mode) {
     case SpeedPidMode::kNormal:
@@ -559,12 +579,15 @@ bool speedPidCompute(float targetRawMps,
                      bool stallCandidate,
                      float dtSeconds,
                      SpeedPidControlOutput& output,
-                     float antiWindupUnwindScale) {
+                     float antiWindupUnwindScale,
+                     bool allowMinorOverspeed) {
   output = {};
   output.mode = SpeedPidMode::kFailsafe;
 
   SpeedPidTunings tunings{};
   SpeedPidConfig config{};
+  float prevTargetRawMps = 0.0f;
+  float prevMinorOverspeedSec = 0.0f;
   float prevTargetRampedMps = 0.0f;
   float prevIntegral = 0.0f;
   float prevError = 0.0f;
@@ -590,6 +613,8 @@ bool speedPidCompute(float targetRawMps,
   }
   tunings = g_state.tunings;
   config = g_state.config;
+  prevTargetRawMps = g_state.targetRawMps;
+  prevMinorOverspeedSec = g_state.minorOverspeedSec;
   prevTargetRampedMps = g_state.targetRampedMps;
   prevIntegral = g_state.integralTerm;
   prevError = g_state.prevError;
@@ -695,7 +720,14 @@ bool speedPidCompute(float targetRawMps,
     measuredFilteredMps = clampf(measuredFilteredMps, 0.0f, maxSpeed);
   }
 
-  if (requestActiveNow && !controlActive) {
+  // An exponential filter never quite reaches zero. At neutral, release
+  // OVERSPEED once both raw speed and the residual are effectively zero.
+  if (!requestActiveNow && measuredRawMps == 0.0f && measuredFilteredMps < 0.001f) {
+    measuredFilteredMps = 0.0f;
+  }
+
+  // A mode change (including FAILSAFE) is not a new request from rest.
+  if (requestActiveNow && prevTargetRawMps <= 0.05f) {
     launchAssistRemainingSec = launchAssistWindowSec;
     feedbackLaunchGraceRemainingSec = feedbackLaunchGraceSec;
     controlActive = true;
@@ -713,11 +745,13 @@ bool speedPidCompute(float targetRawMps,
     derivativePrimed = false;
   }
 
+  float minorOverspeedSec = 0.0f;
   bool stallAssistActive = false;
   bool stallLockoutActive = false;
   if (requestActiveNow && prevMode == SpeedPidMode::kStallLockout) {
     stallLockoutActive = true;
-  } else if (requestActiveNow && !feedbackOk && stallCandidate && feedbackLaunchGraceRemainingSec <= 0.0f) {
+  } else if (requestActiveNow && !feedbackOk && prevMode != SpeedPidMode::kFailsafe &&
+             stallCandidate && feedbackLaunchGraceRemainingSec <= 0.0f) {
     if (prevMode != SpeedPidMode::kStallAssist) {
       stallAssistRemainingSec = stallAssistWindowSec;
     }
@@ -782,9 +816,18 @@ bool speedPidCompute(float targetRawMps,
     measuredForDerivative = measuredFilteredMps;
     derivativePrimed = false;
   } else {
-    const bool overspeedEntry = measuredFilteredMps > targetRampedMps;
-    const bool overspeedExitByHysteresis =
-        measuredFilteredMps <= (targetRampedMps + config.overspeedReleaseHysteresisMps);
+    // Only steady forward tracking can defer the mode change. Never defer
+    // a brake request, a lower setpoint, a ramp or a loss of feedback.
+    const float excess = measuredFilteredMps - targetRampedMps;
+    const bool minor = allowMinorOverspeed && feedbackOk && requestActiveNow &&
+        prevMode == SpeedPidMode::kNormal && !stallAssistActive &&
+        targetRawMps == prevTargetRawMps && prevTargetRampedMps == targetRawMps &&
+        excess > 0.0f && excess <= kMinorOverspeedLimitMps &&
+        excess <= config.overspeedReleaseHysteresisMps && excess < config.deadbandMps &&
+        excess * 100.0f < config.overspeedBrakeDeadbandPercent * maxSpeed;
+    if (minor) minorOverspeedSec = prevMinorOverspeedSec + dtSeconds;
+    const bool easing = minor && minorOverspeedSec < kOverspeedConfirmSec;
+    const bool overspeedEntry = excess > 0.0f && !easing;
 
     if (stallAssistActive) {
       mode = SpeedPidMode::kStallAssist;
@@ -796,7 +839,7 @@ bool speedPidCompute(float targetRawMps,
           overspeedHoldRemainingSec = 0.0f;
         }
       }
-      mode = (overspeedExitByHysteresis && overspeedHoldRemainingSec <= 0.0f)
+      mode = (excess <= 0.0f && overspeedHoldRemainingSec <= 0.0f)
                  ? SpeedPidMode::kNormal
                  : SpeedPidMode::kOverspeed;
     } else if (overspeedEntry) {
@@ -816,6 +859,7 @@ bool speedPidCompute(float targetRawMps,
       derivativePrimed = false;
       if (mode != SpeedPidMode::kNormal && mode != SpeedPidMode::kStallAssist) {
         launchAssistRemainingSec = 0.0f;
+        feedbackLaunchGraceRemainingSec = 0.0f;
         controlActive = false;
       }
     }
@@ -987,6 +1031,15 @@ bool speedPidCompute(float targetRawMps,
       firstRun = false;
     }
 
+    if (easing) {
+      // Never increase drive during a marginal excess. The configured
+      // downward slew still caps the change. Keep any lower PI request.
+      const float reduction = kMinorReductionPctPerSec * dtSeconds *
+                              (excess / kMinorOverspeedLimitMps);
+      throttleRawPercent = fminf(throttleRawPercent, fmaxf(0.f, prevThrottleFilteredPercent - reduction));
+      throttleCmdPreSlewPercent = throttleRawPercent;
+      overspeedErrorMps = excess;
+    }
     // Aplicar slew de throttle tanto en NORMAL como en OVERSPEED.
     // En FAILSAFE se conserva corte inmediato.
     const float throttleUpStep = config.throttleSlewUpPctPerSec * dtSeconds;
@@ -1076,6 +1129,36 @@ bool speedPidCompute(float targetRawMps,
     portEXIT_CRITICAL(&g_speedPidMux);
     return false;
   }
+  history[cursor] = {dtSeconds, targetRampedMps, measuredRawMps, measuredFilteredMps,
+                     throttlePercent, integral, minorOverspeedSec};
+  cursor = (cursor + 1) % kSpeedTraceSize;
+  if (availableSamples < kSpeedTraceSize) ++availableSamples;
+  // A relay change can reset the PI every tick while coasting in neutral.
+  // Do not evict real tracking events with those zero-target samples.
+  const bool entry = requestActiveNow && output.overspeedActive &&
+                     prevMode != SpeedPidMode::kOverspeed;
+  if (entry || (prevMinorOverspeedSec > 0 && minorOverspeedSec == 0)) {
+    auto& event = episodes[nextEpisode];
+    nextEpisode = (nextEpisode + 1) % kSpeedTraceEvents;
+    event.id = ++episodeId;
+#ifdef ARDUINO
+    event.uptimeMs = millis();
+#endif
+    if (!entry) {
+      event.cause = mode == SpeedPidMode::kNormal && targetRawMps == prevTargetRawMps &&
+                    measuredFilteredMps <= targetRampedMps ? SpeedTraceCause::Recovered
+                                                         : SpeedTraceCause::Interrupted;
+    } else if (minorOverspeedSec >= kOverspeedConfirmSec) {
+      event.cause = SpeedTraceCause::Persistent;
+    } else {
+      event.cause = measuredFilteredMps - targetRampedMps > kMinorOverspeedLimitMps
+                        ? SpeedTraceCause::Limit : SpeedTraceCause::Ineligible;
+    }
+    event.count = availableSamples;
+    for (unsigned i = 0; i < event.count; ++i)
+      event.samples[i] = history[(cursor + kSpeedTraceSize - event.count + i) % kSpeedTraceSize];
+  }
+  g_state.minorOverspeedSec = minorOverspeedSec;
   g_state.mode = mode;
   g_state.feedbackOk = feedbackOk;
   g_state.failsafeActive = output.failsafeActive;

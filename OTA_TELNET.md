@@ -264,7 +264,7 @@ Backend activo por ISR Hall en `GPIO26/27/14` (active-low), con dirección por s
 - `spid.maxrev <mps>`: ajusta clamp máximo de magnitud en reversa (default `1.30`).
 - `spid.awx <scale>`: ajusta multiplicador de anti-windup en reversa clamped (default `2.5`).
 - `spid.brakecap <pct>`: tope de freno automático por overspeed (`0..100`, default `30`).
-- `spid.hys <mps>`: histéresis de salida de overspeed (default `0.3`).
+- `spid.hys <mps>`: límite adicional del exceso menor en avance Pi (valor histórico 0,3, tope efectivo 0,05 m/s, cero desactiva la confirmación).
 - `spid.brakeslewup <pctps>`: limita subida del freno automático (`%/s`, default `35`).
 - `spid.brakeslewdown <pctps>`: limita bajada del freno automático (`%/s`, default `55`).
 - `spid.brakehold <ms>`: tiempo mínimo en overspeed antes de liberar (`ms`, default `200`).

@@ -71,22 +71,31 @@ Accion:
 
 ### `OVERSPEED`
 
-Entra cuando:
+La salida de aceleración empieza a bajar en el primer ciclo de exceso. Solo se difiere el cambio de modo en avance por Pi con Hall válido, transiciones recientes ya observadas, consigna constante, rampa completa y modo normal. La tolerancia está limitada a 0,05 m/s, al parámetro histórico `spid.hys` y al interior de la banda muerta del PI. Nunca se difiere un exceso que alcance el umbral de freno. En RC, reversa y cambios de consigna la entrada es inmediata.
 
-- `measuredFilteredMps > targetRampedMps`
+Dentro de esa excepción, el PI conserva su integral y reduce la salida anterior a razón de 40 puntos porcentuales/s multiplicados por el exceso dividido por 0,05 m/s, respetando cualquier pedido inferior del PI y el límite de pendiente. Si el exceso persiste hasta acumular 240 ms de ciclos, se entra en OVERSPEED completo. Con ciclos de 31 ms esto ocurre en la octava detección consecutiva. Un ciclo sin exceso reinicia la cuenta. El modo completo borra la integral y retira potencia con la pendiente descendente. El freno proporcional conserva sus límites y banda muerta. Se sale una vez cumplida la retención y con velocidad filtrada igual o inferior a la consigna. En neutro con lectura cero se descarta el residuo del filtro inferior a 0,001 m/s.
 
-Accion:
+La gracia de inicio requiere una transición desde neutro. Un cambio de modo no concede una gracia nueva. Al perder realimentación después de esa gracia, la misma orden continua no permite reintentar el arranque desde FAILSAFE sin recuperar señal.
 
-- throttle forzado a 0
-- freno automatico proporcional al exceso de velocidad
-- aplica hysteresis y hold para evitar chatter de entrada/salida
+#### Perfiles experimentales del 21/12/2026
+
+Se usa una imagen y los ajustes temporales existentes. Consultar `spid.status` en reposo, con tracción aislada y parada activa. Confirmar previamente Kp 10, Kd 0, rampa 2,8, base 30 a 55, bajada 45 y la calibración real. Los ajustes son globales, también afectan a RC y reversa. No ejecutar `spid.save` ni `spid.reset` durante la comparación.
+
+| Perfil | Ki | Subida en puntos/s | Uso |
+|---|---:|---:|---|
+| A | 2 | 50 | Corrección de sobrevelocidad con calibración de campo |
+| B | 2,25 | 50 | Aislar el cambio de integral |
+| C | 2 | 60 | Aislar el cambio de arranque |
+| D | 2,25 | 60 | Combinación tras comparar A, B y C |
+
+Los comandos existentes `spid.ki` y `spid.thslewup` ajustan la RAM. Volver a los valores previos y verificar el estado al terminar. No extrapolar los tiempos del PWM a velocidad real. Conservar la referencia de A y medir arranque, exceso, recuperación, velocidad final y freno en condiciones comparables antes de persistir ninguna ganancia.
 
 ### `STALL_ASSIST` y `STALL_LOCKOUT`
 
 Solo para arranque en avance sin giro previo observado, cuando el backend Hall está listo pero se agota la gracia sin transiciones, el firmware interpreta el caso como posible estancamiento bajo carga. No puede distinguirlo de un Hall desconectado.
 
 - `STALL_ASSIST`: aplica un único impulso con `stallAssistThrottlePercent` durante `stallAssistWindowMs`, respetando el slew de throttle. Si vuelve una transición Hall, regresa a `NORMAL` inmediatamente.
-- `STALL_LOCKOUT`: si vence el impulso sin Hall, corta throttle. La tarea de tracción conserva el bloqueo incluso al resetear el PID o perder la fuente. El rearme requiere una fuente de velocidad activa en neutro (hasta 0,05 m/s), sin retención RC, con Hall válido y pulsos vencidos durante 1 s continuo.
+- `STALL_LOCKOUT`: si vence el impulso sin Hall, corta throttle. Permanece mientras siga el pedido en el mismo ciclo de control. Se rearma en neutro o al reiniciar el PID.
 - E-stop, freno, safety lock RC y conmutación de reversa tienen prioridad sobre el asistente.
 
 ### `NORMAL`
@@ -211,7 +220,7 @@ Defaults actuales definidos en `src/main.cpp` (pueden ser sobreescritos por NVS 
 ### Overspeed / auto-brake
 
 - `spid.brakecap` -> `overspeedBrakeMaxPercent` (default `30`)
-- `spid.hys` -> `overspeedReleaseHysteresisMps` (default `0.3`)
+- `spid.hys` -> `overspeedReleaseHysteresisMps` (nombre NVS histórico, ahora limita el margen de confirmación, cero lo desactiva)
 - `spid.brakeslewup` -> `overspeedBrakeSlewUpPctPerSec` (default `35`)
 - `spid.brakeslewdown` -> `overspeedBrakeSlewDownPctPerSec` (default `55`)
 - `spid.brakehold` -> `overspeedBrakeHoldMs` (default `200`)
@@ -256,12 +265,12 @@ Campos de `spid.status` para tuning:
 
 5. Overspeed
 - Forzar `speed > target`.
-- Esperado: `mode=OVERSPEED`, `throttle=0`, `brake>0`; salida por `hys` + `brakehold`.
+- Comprobar caída inmediata del acelerador, confirmación de excesos pequeños y salida de OVERSPEED únicamente tras la retención y sin exceso. El freno puede quedar en cero dentro de su banda muerta.
 
 6. Recuperación Hall estancado
 - Con consigna de avance, mantener Hall sin transiciones por más de las gracias de feedback.
 - Esperado: `mode=STALL_ASSIST` durante la ventana configurada y luego `mode=STALL_LOCKOUT`, `throttle=0`, `failsafe=Y`.
-- Al devolver Hall durante `STALL_ASSIST`, esperado: retorno a `NORMAL`. Tras `STALL_LOCKOUT`, mantener el neutro según la condición de rearme antes de reemitir la consigna. Un flanco aislado sin velocidad suficiente puede dejar la tracción bloqueada.
+- Al devolver Hall durante `STALL_ASSIST`, esperado: retorno a `NORMAL`. Tras `STALL_LOCKOUT`, soltar el mando y verificar la señal antes de reemitir la consigna.
 
 ## Limitación de patinaje
 
@@ -276,7 +285,7 @@ Los tres Hall miden velocidad de motor/transmisión. Una rueda que patina puede 
 ### Límites para validar en banco · 21/12/2026
 
 Sin consigna activa se borra la cola del acelerador. En marcha con demanda,
-la pérdida de pulsos tras vencer la ventana Hall bloquea la tracción.
+el PID corta por pérdida de realimentación al vencer su plazo de gracia.
 Un Hall que mantiene un patrón plausible desde el arranque puede seguir
 pareciendo reposo. La ausencia de flancos tampoco demuestra que el chasis
 se detuvo. Comprobar arranque lento, inversiones, inercia, pérdida de señal,
@@ -298,7 +307,30 @@ La tolerancia requiere driver operativo, velocidad finita, giro observado
 y transiciones previas de la fuente activa. No habilita arranque desde cero,
 PWM de banco ni conmutación de relé. Mantiene las prioridades de freno,
 parada, dirección y seguridad. Con patrón inválido fuera de la ventana y
-demanda activa, se corta tracción y se exige el neutro de rearme indicado
-arriba. Con patrón plausible y pulsos ausentes en marcha se conserva el
-timeout Hall configurado. Un fallo breve puede quedar fuera de la ventana
-a muy baja velocidad. Medir períodos y ráfagas con carga antes de desplegar.
+demanda activa se inhibe la salida. Al volver una lectura válida puede
+recuperarse con la orden todavía activa. Soltar el mando antes de intervenir.
+### Registro de excesos en RAM
+
+En mantenimiento usar `spid.trace 0` por Telnet para el último evento y edades 1 a 7 para los anteriores. Cada consulta devuelve un evento con ID, tiempo desde arranque en ms y hasta 12 ciclos terminando en la transición. Columnas dt (s), consigna de rampa, Hall crudo y filtrado (m/s), acelerador en %, integral en puntos y tiempo consecutivo de exceso menor (s). El temporizador vuelve a cero al salir del intervalo menor. La consulta no borra eventos. La rodadura en neutro no abre nuevos episodios de sobrevelocidad. El reinicio de placa sí. Sin escrituras NVS ni tráfico UART adicional.
+
+- recovered indica retorno a consigna tras exceso menor. interrupted indica interrupción.
+- persistent indica entrada por duración. limit indica exceso superior a 0,05 m/s. ineligible agrupa las demás condiciones de entrada inmediata.
+
+Candidato experimental para dos rectas a 1 m/s. Mantener ganancias de A y contrastar contra GNSS. El plazo de 240 ms requiere validación física.
+
+### Reversión de bloqueos Hall · 21/12/2026
+
+Se retiran los enclavamientos añadidos por Hall, la retención de freno por
+inversión detectada y la compensación de pendiente. No se requiere parada
+remota para rearmar un error Hall pasajero. En marcha se usa la gracia
+original del PID (1 s desde que faltan flancos nuevos). Con período vencido
+se limita la orden al esfuerzo previo y no se inicia asistencia de arranque
+tras haber visto movimiento. El relé conserva un segundo sin cambios de
+estado en ambos sentidos. Solo las repeticiones de la misma máscara válida
+dejan de reiniciar el plazo. No hay retención automática en pendiente.
+
+### Muestreo Hall
+
+La ISR lee los tres Hall desde una única muestra de GPIO.in. Una repetición
+sigue registrada y no se acepta como avance. Medir el origen de las repeticiones
+con tracción físicamente aislada antes de concluir que son interferencia.

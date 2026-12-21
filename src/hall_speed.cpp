@@ -30,14 +30,13 @@ constexpr uint8_t kHallSequence[kHallStateCount] = {
 
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
 
-inline uint8_t IRAM_ATTR readPinLevelFast(uint8_t pin) {
-  return static_cast<uint8_t>((GPIO.in >> pin) & 0x01U);
-}
-
 uint8_t IRAM_ATTR readHallMaskFromPins() {
-  const uint8_t levelA = readPinLevelFast(g_config.pinA);
-  const uint8_t levelB = readPinLevelFast(g_config.pinB);
-  const uint8_t levelC = readPinLevelFast(g_config.pinC);
+  // All three inputs share GPIO.in. Sample once even if another pin
+  // changes while decoding A/B/C. Keep the IRQ and reject counters.
+  const uint32_t sample = GPIO.in;
+  const uint8_t levelA = (sample >> g_config.pinA) & 1U;
+  const uint8_t levelB = (sample >> g_config.pinB) & 1U;
+  const uint8_t levelC = (sample >> g_config.pinC) & 1U;
 
   uint8_t mask = 0;
   const uint8_t activeA = g_config.activeLow ? (levelA == 0U) : (levelA != 0U);
