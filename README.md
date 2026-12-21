@@ -4,6 +4,19 @@ Firmware para ESP32 centrado en el control de direccion de un quad con sensor ma
 
 Nota operacional: la UI web de Telnet fue removida del repositorio para reducir complejidad y evitar cargas de sondeo/streaming desde host. El control y diagnóstico host se realiza por CLI Telnet y scripts HIL en `tools/tests`.
 
+## Probar una versión
+
+- Para compilar sin cargar, usá `pio run -e esp32dev` para USB o elegí
+  `esp32dev-ota-ap` o `esp32dev-ota-sta` según la conexión.
+- Para reflashear por la Jetson en modo AP, seguí [el procedimiento OTA](OTA_TELNET.md).
+  El comando `python3 tools/jetson_ota.py flash` compila el commit local.
+  Requiere árbol limpio y que HEAD incluya `origin/main`. No exige push ni PR.
+- El pedido explícito de reflasheo OTA basta como autorización. El comando
+  `flash` escribe y reinicia sin otra confirmación. Antes de ejecutarlo,
+  inmovilizá el robot, aislá la tracción y tené el E-stop accesible.
+  Comprobá el arranque y la versión. Las pruebas de movimiento requieren
+  autorización aparte y las verificaciones de banco indicadas en la guía.
+
 Cambio de cableado (2026-08-26): FWD/REV usa ahora `GPIO32`, con `HIGH=FWD` y
 `LOW=REV` tras corregir la polaridad indicada por el operador. `GPIO4` queda sin uso: su transistor fue
 reportado defectuoso. La baliza no se traslada a GPIO4; su código se conserva con

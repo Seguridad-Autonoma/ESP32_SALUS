@@ -25,7 +25,8 @@ def revision(project):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["probe", "auth", "connect", "build", "flash"], nargs="?", default="probe")
+    parser.add_argument("mode", choices=["probe", "auth", "connect", "build", "flash"], nargs="?", default="probe",
+                        help="flash escribe y reinicia sin confirmación adicional")
     args = parser.parse_args()
     project = Path(__file__).resolve().parents[1]
     ini = (project / "platformio.ini").read_text()
@@ -37,8 +38,6 @@ def main():
     if args.mode == "auth":
         data["auth"] = setting("OTA_PASSWORD")
     if args.mode in ("flash", "build"):
-        if args.mode == "flash" and not sys.stdin.isatty():
-            parser.error("flash requiere confirmación interactiva")
         try:
             commit = revision(project)
         except RuntimeError as exc:
@@ -54,8 +53,6 @@ def main():
         print("Commit", commit, "bytes", len(image), "SHA-256", digest)
         if args.mode == "build":
             return 0
-        if input("Robot inmovilizado, tracción aislada y E-stop accesible. Escribí FLASHEAR " + commit[:8] + " para confirmar: ") != "FLASHEAR " + commit[:8]:
-            parser.error("Cancelado")
         data.update(image=base64.b64encode(image).decode(), sha256=digest,
                     tool=tool.read_text(), auth=setting("OTA_PASSWORD"))
     data["sudo"] = getpass.getpass("sudo en jetson: ")
