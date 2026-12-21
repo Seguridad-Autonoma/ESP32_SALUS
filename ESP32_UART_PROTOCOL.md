@@ -396,9 +396,14 @@ La tarea de tracción consulta el estado local incluso sin sesión adaptativa.
 Al inicializar los servos ordena freno completo. Exige tres lecturas válidas
 antes de permitir tracción. Una primera muestra rechazada corta el acelerador
 en la siguiente decisión de salida sin reducir la demanda de freno existente.
-Un segundo rechazo en menos de 1000 ms, no recuperar la lectura en 120 ms o
-un intervalo de 120 ms sin muestras tras la primera bloquean la tracción y
-ordenan 100 % de freno. La tarea de tracción evalúa el plazo independientemente
+Tras tres muestras aceptadas y retorno a Ready antes de 120 ms, un segundo
+rechazo aislado admite otra recuperación. A 30 ms por ciclo, cada pausa
+nominal dura 90 ms. El puente de dirección permanece detenido mientras
+la lectura es inválida o está en estabilización durante el control normal.
+Un rechazo antes de recuperar Ready, tres rechazos en una ventana móvil
+menor a 1000 ms entre primero y tercero, falta de recuperación en 120 ms
+o un intervalo de 120 ms sin muestras tras la primera bloquean la tracción
+y ordenan 100 % de freno. A los 1000 ms exactos expira el primer rechazo. La tarea de tracción evalúa el plazo independientemente
 del PID. Los tiempos no incluyen planificación de la tarea ni respuesta del servo.
 
 El diagnóstico pid.loss incluye interlock (0 arranque, 1 habilitable, 2 espera,
@@ -412,6 +417,7 @@ El bloqueo no sobrevive a una pérdida de alimentación. No detecta un valor
 fijo plausible ni sustituye protección física ante fallo de la tarea de
 tracción o de los actuadores. No se añade tráfico UART.
 
+Ver el [estudio de rearme supervisado](docs/AS5600_REARME.md).
 Simulación local con `python3 tools/tests/steering_interlock_regression.py`.
 Validar en banco desconexión, lectura anómala, inmovilización efectiva,
 recuperación aislada, retención ante órdenes nuevas y arranque con sensor ausente.

@@ -61,6 +61,10 @@ int main() {
       feed(2048);
       checkOutputs(S::Ready,mask,false,0);
       feed(0xffff);
+      checkOutputs(S::Ready,mask,true,0);
+      feed(2048); feed(2048); feed(2048);
+      checkOutputs(S::Ready,mask,false,0);
+      feed(0xffff);
       assert(steeringHealth() == S::SensorTrip);
       for (int j=0; j<200; ++j) {
         feed(2048);
@@ -68,8 +72,30 @@ int main() {
       }
       for (unsigned raw : {0xffffu,0x1800u,0x700u}) {
         reset(wrap);
-        feed(raw); feed(raw);
-        checkOutputs(S::Ready,mask,true,100);
+        for (int recovered=0; recovered<3; ++recovered) {
+          reset(wrap);
+          feed(raw);
+          for (int n=0; n<recovered; ++n) feed(2048);
+          feed(raw);
+          checkOutputs(S::Ready,mask,true,100);
+        }
+        // Recovered faults at 0 and 500 ms. The left boundary is open.
+        for (unsigned gap : {499u,500u,501u}) {
+          reset(wrap);
+          feed(raw);
+          for (int i=0; i<16; ++i) feed(2048);
+          feed(raw,20);
+          checkOutputs(S::Ready,mask,true,0);
+          for (int i=0; i<16; ++i) feed(2048);
+          feed(raw,gap-480);
+          checkOutputs(S::Ready,mask,true,gap<500 ? 100 : 0);
+          if (gap>=500) {
+            feed(2048); feed(2048); feed(2048);
+            checkOutputs(S::Ready,mask,false,0);
+            feed(raw);
+            checkOutputs(S::Ready,mask,true,100);
+          }
+        }
       }
       reset(wrap);
       now += 119; assert(steeringHealth() == S::Ready);
@@ -79,6 +105,10 @@ int main() {
       checkOutputs(S::Ready,mask,true,100);
       reset(wrap); feed(2048,120);
       assert(steeringHealth() == S::StaleTrip);
+      reset(wrap); feed(0xffff); feed(2048,40); feed(2048,40); feed(2048,39);
+      checkOutputs(S::Ready,mask,false,0);
+      feed(0xffff); feed(2048,40); feed(2048,40); feed(2048,40);
+      checkOutputs(S::Ready,mask,true,100);
       reset(wrap); feed(0xffff); feed(2048,40); feed(2048,40); feed(2048,40);
       checkOutputs(S::Ready,mask,true,100);
       reset(wrap); feed(0xffff);
