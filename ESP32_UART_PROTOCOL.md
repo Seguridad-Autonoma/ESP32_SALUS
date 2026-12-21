@@ -534,3 +534,44 @@ Se alternan novedades y repetición del historial. Con enlace libre y sin
 nuevos cambios una vuelta demora unos 16 s. Puede haber huecos por reinicio,
 sobrescritura, cambios entre muestras o falta de capacidad de transmisión.
 Instalar primero el receptor de salus_robot. Validar en banco antes de uso real.
+
+### Muestreo pasivo de tracción 0xF4 · candidato de banco
+
+Una trama de 99 bytes contiene 0xF4, 48 bytes de datos y CRC v2 sobre los
+datos. Se codifican los 49 bytes posteriores a la cabecera en dos nibbles
+por byte como en 0xF3. Orden little endian. El control 0x55 sale primero y
+tienen prioridad las respuestas de dirección y 0xF3. Solo se agrega la
+muestra con TX libre, sin OTA y con snapshots de Hall y tracción disponibles.
+Periodo mínimo 125 ms con consigna, conmutación, pulsos recientes o incremento
+de errores. En reposo se espacia a 2 s. Sin retransmisión ni confirmación.
+
+| Offset | Contenido |
+|---|---|
+| 0, 4 | uint32 arranque y millis de muestreo TX |
+| 8, 10 | uint16 secuencia y períodos Hall aceptados |
+| 12, 14, 16, 18 | uint16 acumulados de repeticiones válidas de patrón 1–6, 000, 111 y saltos rechazados |
+| 20 | Último rechazo, máscara anterior en bits 3–5 y nueva en 0–2 |
+| 21, 23 | uint16 edad del rechazo en ms y último período válido en µs. 65535 indica saturación |
+| 25, 27 | int16 consigna firmada tras límites y magnitud de rampa en mm/s |
+| 29, 31 | int16 magnitudes medida y filtrada del lazo en cm/s |
+| 33–38 | Dos pares P/I y D/base en décimas de punto porcentual, 12 bits con signo por valor, primer valor en los 12 bits bajos de cada grupo de 3 bytes |
+| 39, 40, 41 | Duty LEDC ordenado 0–255, orden de freno en %, ángulo centrado int8 en grados |
+| 42 | Bits 0–7 de inhibición, conmutación, relé REV, saturación, integral limitada, feedback aceptado, asistencia de arranque y asistencia de atasco |
+| 43, 44 | Estado 0x55 y modo SpeedPidMode |
+| 45, 46, 47 | Generación del contador Hall, edad de la muestra de control en ms limitada a 255, máscara Hall de TX |
+
+El mínimo representable de los valores con signo indica dato no disponible.
+Las magnitudes solo caracterizan el PID cuando ese controlador está activo.
+El registro de la ISR conserva máscara y marca del último rechazo y contadores,
+sin modificar el criterio del filtro. 000 y 111 tienen prioridad sobre repetición.
+Un salto puede corresponder al retorno desde un estado inválido. No atribuir un
+fallo a un pin con esta evidencia. Interpretar el último rechazo solo con un
+incremento reciente de contador. No se reconstruyen todos los flancos de una ráfaga.
+
+A 115200 8N1, la extensión añade como máximo 792 B/s sostenidos en actividad,
+49,5 B/s en reposo estable. Control y extensión juntos ocupan 9,29 ms de cable
+en un ciclo de 10 ms. No se espera a que se vacíe TX. Validar margen en banco,
+jitter, pila y descartes antes de integrar. El límite sostenido calculado con
+0x55, 0xF3 y 0xF4 es 1678 B/s, 14,57 % de TX, sin mantenimiento ni otros logs.
+Instalar primero el receptor y verificar el emparejamiento de revisión.
+No cambia el PID, la política de tracción ni la calibración.

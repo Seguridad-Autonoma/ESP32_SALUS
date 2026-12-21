@@ -2,6 +2,7 @@
 #define HALL_SPEED_H
 
 #include <Arduino.h>
+#include "traction_trace.h"
 
 struct HallSpeedConfig {
   uint8_t pinA;
@@ -36,6 +37,7 @@ struct HallSpeedSnapshot {
   uint32_t transitionsInvalidState;
   uint32_t transitionsInvalidJump;
   uint32_t isrCount;
+  HallDetail detail{};
 };
 
 bool hallSpeedInit(const HallSpeedConfig& config);

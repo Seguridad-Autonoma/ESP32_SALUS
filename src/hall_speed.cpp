@@ -7,6 +7,7 @@ namespace {
 HallSpeedConfig g_config{};
 bool g_initialized = false;
 
+HallDetail g_detail{};  // Access only under g_mux.
 volatile uint8_t g_hallMask = 0;
 volatile bool g_hasTransition = false;
 volatile uint32_t g_transitionPeriodUs = 0;
@@ -91,6 +92,12 @@ void IRAM_ATTR onHallSensorChange() {
   g_hallMask = currentMask;
 
   if ((currentMask == previousMask) || (currentMask == 0U) || (currentMask == 0x07U)) {
+    // Invalid electrical states take precedence over a repeated 000 or 111.
+    if (currentMask == 0) ++g_detail.zero;
+    else if (currentMask == 7) ++g_detail.seven;
+    else ++g_detail.repeated;
+    g_detail.lastUs = nowUs;
+    g_detail.edge = (previousMask << 3) | currentMask;
     g_transitionsInvalidState++;
     portEXIT_CRITICAL_ISR(&g_mux);
     return;
@@ -98,6 +105,8 @@ void IRAM_ATTR onHallSensorChange() {
 
   const uint8_t changedBits = currentMask ^ previousMask;
   if (__builtin_popcount(static_cast<unsigned int>(changedBits)) != 1) {
+    g_detail.lastUs = nowUs;
+    g_detail.edge = (previousMask << 3) | currentMask;
     g_transitionsInvalidJump++;
     portEXIT_CRITICAL_ISR(&g_mux);
     return;
@@ -105,6 +114,8 @@ void IRAM_ATTR onHallSensorChange() {
 
   int8_t directionSign = directionSignFromTransition(previousMask, currentMask);
   if (directionSign == 0) {
+    g_detail.lastUs = nowUs;
+    g_detail.edge = (previousMask << 3) | currentMask;
     g_transitionsInvalidJump++;
     portEXIT_CRITICAL_ISR(&g_mux);
     return;
@@ -183,6 +194,9 @@ bool hallSpeedInit(const HallSpeedConfig& config) {
   g_hasTransition = false;
   g_transitionPeriodUs = 0;
   g_lastTransitionUs = 0;
+  const uint8_t nextEpoch = g_detail.epoch + 1;
+  g_detail = {};
+  g_detail.epoch = nextEpoch;
   g_transitionsOk = 0;
   g_transitionsInvalidState = 0;
   g_transitionsInvalidJump = 0;
@@ -216,6 +230,7 @@ bool hallSpeedGetSnapshot(HallSpeedSnapshot& snapshot) {
   int8_t directionSign = 0;
 
   portENTER_CRITICAL(&g_mux);
+  snapshot.detail = g_detail;
   hallMask = g_hallMask;
   hasTransition = g_hasTransition;
   transitionPeriodUs = g_transitionPeriodUs;
@@ -278,6 +293,9 @@ void hallSpeedResetStats() {
   g_hasTransition = false;
   g_transitionPeriodUs = 0;
   g_lastTransitionUs = 0;
+  const uint8_t nextEpoch = g_detail.epoch + 1;
+  g_detail = {};
+  g_detail.epoch = nextEpoch;
   g_transitionsOk = 0;
   g_transitionsInvalidState = 0;
   g_transitionsInvalidJump = 0;

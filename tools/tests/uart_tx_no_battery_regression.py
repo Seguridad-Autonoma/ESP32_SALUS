@@ -45,8 +45,19 @@ constexpr int portTICK_PERIOD_MS = 1;
 constexpr TickType_t pdMS_TO_TICKS(int value) { return value; }
 struct PiCommsConfig { TickType_t txTaskPeriod; int uartNum; };
 #include "sensor_history.h"
+#include "traction_trace.h"
+struct QuadDriveRuntimeSnapshot {
+    bool valid = true, directionSwitching = false;
+    float speedTargetSignedMps = -1.2;
+    uint8_t appliedBrakePercent = 0;
+    DriveDetail detail{};
+};
+unsigned traces = 0;
 struct HallSpeedSnapshot {
     uint8_t hallMask = 1;
+    bool hasTransition = false;
+    uint32_t transitionsOk = 0, transitionPeriodUs = 0, transitionAgeUs = 0;
+    HallDetail detail{};
     uint32_t transitionsInvalidJump = 0, transitionsInvalidState = 0;
 };
 enum class SteeringInterlock { Ready, Holding, StaleTrip, SensorTrip };
@@ -80,7 +91,7 @@ uint32_t micros() { return ticks * 1000; }
 void broadcastIf(bool, const char*) {}
 void vTaskDelete(void*) {}
 bool hallSpeedGetSnapshot(HallSpeedSnapshot&) { return frames.size() % 2 == 0; }
-uint8_t encodeStatusFlags(uint8_t&, uint8_t& brake, uint8_t&) {
+uint8_t encodeStatusFlags(uint8_t&, uint8_t& brake, uint8_t&, QuadDriveRuntimeSnapshot&) {
     brake = frames.size() % 2 == 0 ? 20 : 100;
     return frames.size() % 2 == 0 ? 0x21 : 0x07;
 }
@@ -96,7 +107,11 @@ void logHallTelemetryTrace(const HallSpeedSnapshot&, bool, uint32_t, uint32_t, u
 void logTxFrame(const PiCommsConfig&, uint8_t, uint16_t, int16_t, uint8_t, TickType_t) {}
 void systemDiagReportLoop(SystemDiagTaskId, uint32_t, uint32_t, bool, bool) {}
 int uart_write_bytes(int, const char* data, size_t size) {
-    if (size == 8 + SensorHistory::WireSize) {
+    if (size == 8 + TractionTrace::WireSize) {
+        assert(!diagnostics && ticks % 500 && static_cast<uint8_t>(data[8]) == 0xF4);
+        assert(size <= 107);
+        ++traces;
+    } else if (size == 8 + SensorHistory::WireSize) {
         assert(!diagnostics && ticks % 500 && static_cast<uint8_t>(data[8]) == 0xF3);
         for (size_t i = 9; i < size; ++i) assert((data[i] & 0xf0) == 0x60);
         ++healthFrames;
@@ -143,7 +158,7 @@ int main() {
                 remainder ^= uint64_t{0x131} << (bit - 8);
         assert(f[7] == remainder);
     }
-    assert(healthFrames == 3);
+    assert(healthFrames == 3 && traces >= 12 && traces <= 16);
     const auto baseline = frames;
     frames.clear();
     ticks = 0;

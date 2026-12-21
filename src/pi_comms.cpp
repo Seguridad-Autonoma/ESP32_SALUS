@@ -406,10 +406,10 @@ uint8_t encodeDriveSource(QuadDriveControlSource source) {
   }
 }
 
-uint8_t encodeStatusFlags(uint8_t& faults, uint8_t& brake, uint8_t& reason) {
+uint8_t encodeStatusFlags(uint8_t& faults, uint8_t& brake, uint8_t& reason,
+                          QuadDriveRuntimeSnapshot& driveSnapshot) {
   uint8_t status = kStatusReady;
 
-  QuadDriveRuntimeSnapshot driveSnapshot{};
   if (!quadDriveGetRuntimeSnapshot(driveSnapshot) || !driveSnapshot.valid) {
     return status;
   }
@@ -861,6 +861,7 @@ void taskPiCommsTx(void* parameter) {
   const uint32_t expectedPeriodUs = static_cast<uint32_t>(period * portTICK_PERIOD_MS * 1000U);
   TickType_t lastWake = xTaskGetTickCount();
   uint32_t telemetryTxSequence = 0;
+  static TractionTrace trace;
   static SensorHistory history(esp_random());
   int64_t lastIterationStartUs = esp_timer_get_time();
 
@@ -874,7 +875,8 @@ void taskPiCommsTx(void* parameter) {
     if (g_initialized) {
       uint8_t faults = 0;
       uint8_t brakePercent = 0, reason = 0;
-      uint8_t status = encodeStatusFlags(faults, brakePercent, reason);
+      QuadDriveRuntimeSnapshot drive{};
+      uint8_t status = encodeStatusFlags(faults, brakePercent, reason, drive);
       HallSpeedSnapshot hallSnapshot{};
       const bool hallSnapshotOk = hallSpeedGetSnapshot(hallSnapshot);
       const uint16_t speedTelemetry = encodeSpeedTelemetryFromHall(hallSnapshot, hallSnapshotOk);
@@ -916,6 +918,14 @@ void taskPiCommsTx(void* parameter) {
         uint8_t combined[kTxFrameSize + SensorHistory::WireSize];
         std::memcpy(combined, frame, kTxFrameSize);
         history.encode(nowMs, combined + kTxFrameSize, crc8_maxim);
+        uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(combined), sizeof(combined));
+      } else if (hallSnapshotOk && drive.valid && trace.due(nowMs, hallSnapshot, drive) &&
+                 !otaGuard::active() && !steeringDiagnosticReplyPending() &&
+                 uart_wait_tx_done(cfg->uartNum, 0) == ESP_OK) {
+        uint8_t combined[kTxFrameSize + TractionTrace::WireSize];
+        std::memcpy(combined, frame, kTxFrameSize);
+        trace.encode(combined + kTxFrameSize, history.boot, nowMs, micros(), hallSnapshot,
+                     drive, status, steerTelemetry, crc8_maxim);
         uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(combined), sizeof(combined));
       } else {
         const int sent = uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(frame), sizeof(frame));

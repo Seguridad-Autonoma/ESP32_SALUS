@@ -2,6 +2,7 @@
 #define QUAD_FUNCTIONS_H
 
 #include <Arduino.h>
+#include "traction_trace.h"
 #include <freertos/FreeRTOS.h>
 
 #include "speed_pid.h"
@@ -132,6 +133,7 @@ struct QuadDriveRuntimeSnapshot {
   QuadDriveDirection direction;
   bool directionSwitching;
   bool relayEnergized;
+  DriveDetail detail{};
 };
 
 void taskQuadDriveControl(void* parameter);

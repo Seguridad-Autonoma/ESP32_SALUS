@@ -98,6 +98,30 @@ int main() {
         assert(out.throttlePercent == 0 && out.throttleCmdFilteredPercent == 0);
     }
 
+    // Inject feedback, not a plant model. Inspect the firmware response to a
+    // constant tracking error using the calibration read on 2026-12-21.
+    const float targets[] = {.525f, 1.2f, 1.6f, 1.7f};
+    const float offsets[] = {-.26f, 0, .6f};
+    for (float target: targets) for (float offset: offsets) {
+        speedPidReset();
+        SpeedPidControlOutput sample{};
+        for (int tick=1; tick<=667; ++tick) {
+            assert(speedPidCompute(target, target+offset, true, false, .03f, sample));
+            assert(sample.throttlePercent >= 0 && sample.throttlePercent <= 100);
+            assert(!sample.failsafeActive);
+            if (tick==167 || tick==333 || tick==667) {
+                fprintf(stderr,"%.3f,%.3f,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
+                        target,target+offset,tick*.03f,sample.targetRampedMps,
+                        sample.pTerm,sample.iTerm,sample.throttleBasePercent,
+                        sample.throttlePercent,sample.brakePercent);
+            }
+        }
+        if (offset > 0) assert(sample.throttlePercent == 0);
+        if (offset < 0) assert(sample.pTerm > 0 && sample.iTerm > 0);
+        assert(speedPidCompute(0,0,true,false,.03f,sample));
+        assert(sample.throttlePercent == 0);
+    }
+
     uint8_t frame[7]{};
     bool malformed=false;
     for (int steer=-100; steer<=100; ++steer) for(int speed=10;speed<=400;++speed) {

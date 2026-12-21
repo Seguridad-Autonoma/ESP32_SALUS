@@ -1893,9 +1893,24 @@ void taskQuadDriveControl(void* parameter) {
                                                                            directionSwitching,
                                                                            relayEnergized);
     driveRuntime.tractionBlockReason = traction.blocked;
-    setDriveRuntimeSnapshot(driveRuntime);
 
     const int duty = applyThrottleActuation(throttleInhibit, commandValue);
+    auto& trace = driveRuntime.detail;
+    trace.ms = millis();
+    trace.ramp = speedTargetRampedMps;
+    trace.raw = speedMeasuredMps;
+    trace.filtered = speedMeasuredFilteredMps;
+    trace.p = speedPidPTerm;
+    trace.i = speedPidITerm;
+    trace.d = speedPidDTerm;
+    trace.base = speedPidThrottleBasePercent;
+    trace.duty = uint8_t(duty);
+    trace.mode = uint8_t(speedPidMode);
+    trace.flags = throttleInhibit | (directionSwitching << 1) | (relayEnergized << 2) |
+        (speedPidThrottleSaturated << 3) | (speedPidIntegratorClamped << 4) |
+        (speedPidFeedbackOk << 5) | (speedPidLaunchAssistActive << 6) |
+        (speedPidStallAssistActive << 7);
+    setDriveRuntimeSnapshot(driveRuntime);
     if (otaGuard::active()) {
       otaGuard::pulse(otaGuard::Signal::Drive, g_initialized && g_brakeInitialized &&
                       duty == g_config.pwmMinDuty && throttleInhibit && appliedBrakePercent == 100 &&
