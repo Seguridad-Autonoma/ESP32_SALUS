@@ -20,6 +20,7 @@
 #include "pi_comms.h"
 #include "pid.h"
 #include "hall_speed.h"
+#include "hall_observer.h"
 #include "speed_pid.h"
 #include "quad_functions.h"
 #include "fs_ia6.h"
@@ -2659,6 +2660,41 @@ bool handleSpidCommand(const String& command, const String& args) {
     return true;
   }
 
+  if (command.equalsIgnoreCase("spid.obs")) {
+    const uint32_t end = hallObserverNext();
+    uint32_t seq = end - 1;
+    if (args.length()) {
+      seq = 0;
+      for (unsigned i = 0; i < args.length(); ++i) {
+        const unsigned digit = args[i] - '0';
+        if (digit > 9 || seq > (UINT32_MAX - digit) / 10) {
+          sendTelnet("[OBS] spid.obs [seq]");
+          return true;
+        }
+        seq = seq * 10 + digit;
+      }
+    }
+    char line[176];
+    for (unsigned i = 0; i < 12 && seq != end; ++i, ++seq) {
+      HallObservation s{};
+      if (!hallObserverRead(seq, s)) {
+        sendTelnet("[OBS] unavailable");
+        seq = end;
+        break;
+      }
+      snprintf(line, sizeof(line),
+               "[OBS] %lu,%lu,%.4f,%d,%u,%.4f,%.4f,%.4f,%.4f,%u,%lu",
+               (unsigned long)seq, (unsigned long)s.ms, s.target, int(s.direction),
+               unsigned(s.mode), s.raw, s.filtered, s.candidate, s.ema35,
+               unsigned(s.intervals), (unsigned long)s.spanUs);
+      sendTelnet(line);
+    }
+    snprintf(line, sizeof(line), "[OBS] next=%lu end=%lu",
+             (unsigned long)seq, (unsigned long)end);
+    sendTelnet(line);
+    return true;
+  }
+
   if (command.equalsIgnoreCase("spid.trace")) {
     if (args.length() > 1 || (args.length() && (args[0] < '0' || args[0] > '7'))) {
       sendTelnet("[SPID] spid.trace [0-7]");
@@ -2734,7 +2770,7 @@ bool handleSpidCommand(const String& command, const String& args) {
 
   if (command.equalsIgnoreCase("spid.help")) {
     sendTelnet(
-        "Comandos: spid.set <kp> <ki> <kd> | spid.kp <v> | spid.ki <v> | spid.kd <v> | spid.ramp <mps2> | spid.minthrottle <pct> | spid.thslewup <pctps> | spid.thslewdown <pctps> | spid.minth.spd <mps> | spid.launchwin <ms> | spid.ff on|off | spid.ff.base0 <pct> | spid.ff.basemax <pct> | spid.ff.du <pct> | spid.ff.dd <pct> | spid.ff.minspd <mps> | spid.ff.grace <ms> | spid.stall.throttle <pct> | spid.stall.window <ms> | spid.iunwind <gain> | spid.dfilter <hz> | spid.max <mps> | spid.maxrev <mps> | spid.awx <scale> | spid.brakecap <pct> | spid.hys <mps> | spid.brakeslewup <pctps> | spid.brakeslewdown <pctps> | spid.brakehold <ms> | spid.brakedb <pct> | spid.target <signed_mps|off> | spid.save | spid.reset | spid.status | spid.trace [0-7] | spid.stream on [ms] | spid.stream off");
+        "Comandos: spid.set <kp> <ki> <kd> | spid.kp <v> | spid.ki <v> | spid.kd <v> | spid.ramp <mps2> | spid.minthrottle <pct> | spid.thslewup <pctps> | spid.thslewdown <pctps> | spid.minth.spd <mps> | spid.launchwin <ms> | spid.ff on|off | spid.ff.base0 <pct> | spid.ff.basemax <pct> | spid.ff.du <pct> | spid.ff.dd <pct> | spid.ff.minspd <mps> | spid.ff.grace <ms> | spid.stall.throttle <pct> | spid.stall.window <ms> | spid.iunwind <gain> | spid.dfilter <hz> | spid.max <mps> | spid.maxrev <mps> | spid.awx <scale> | spid.brakecap <pct> | spid.hys <mps> | spid.brakeslewup <pctps> | spid.brakeslewdown <pctps> | spid.brakehold <ms> | spid.brakedb <pct> | spid.target <signed_mps|off> | spid.save | spid.reset | spid.status | spid.obs [seq] | spid.trace [0-7] | spid.stream on [ms] | spid.stream off");
     return true;
   }
 

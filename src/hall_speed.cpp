@@ -1,3 +1,4 @@
+#include "hall_observer.h"
 #include "hall_speed.h"
 
 #include <soc/gpio_struct.h>
@@ -7,6 +8,7 @@ namespace {
 HallSpeedConfig g_config{};
 bool g_initialized = false;
 
+HallWindow g_window{};
 HallDetail g_detail{};  // Access only under g_mux.
 volatile uint8_t g_hallMask = 0;
 volatile bool g_hasTransition = false;
@@ -95,6 +97,7 @@ void IRAM_ATTR onHallSensorChange() {
     if (currentMask == 0) ++g_detail.zero;
     else if (currentMask == 7) ++g_detail.seven;
     else ++g_detail.repeated;
+    g_window.clear();
     g_detail.lastUs = nowUs;
     g_detail.edge = (previousMask << 3) | currentMask;
     g_transitionsInvalidState++;
@@ -104,6 +107,7 @@ void IRAM_ATTR onHallSensorChange() {
 
   const uint8_t changedBits = currentMask ^ previousMask;
   if (__builtin_popcount(static_cast<unsigned int>(changedBits)) != 1) {
+    g_window.clear();
     g_detail.lastUs = nowUs;
     g_detail.edge = (previousMask << 3) | currentMask;
     g_transitionsInvalidJump++;
@@ -113,6 +117,7 @@ void IRAM_ATTR onHallSensorChange() {
 
   int8_t directionSign = directionSignFromTransition(previousMask, currentMask);
   if (directionSign == 0) {
+    g_window.clear();
     g_detail.lastUs = nowUs;
     g_detail.edge = (previousMask << 3) | currentMask;
     g_transitionsInvalidJump++;
@@ -122,6 +127,11 @@ void IRAM_ATTR onHallSensorChange() {
   if (g_config.directionInverted) {
     directionSign = static_cast<int8_t>(-directionSign);
   }
+  if (directionSign != g_directionSign || nowUs == g_lastTransitionUs ||
+      uint32_t(nowUs - g_lastTransitionUs) > g_config.rpmTimeoutUs) {
+    g_window.clear();
+  }
+  g_window.push(nowUs);
   g_directionSign = directionSign;
 
   if (g_lastTransitionUs != 0U) {
@@ -190,6 +200,7 @@ bool hallSpeedInit(const HallSpeedConfig& config) {
   const uint8_t initialMask = readHallMaskFromPins();
   portENTER_CRITICAL(&g_mux);
   g_hallMask = initialMask;
+  g_window.clear();
   g_hasTransition = false;
   g_transitionPeriodUs = 0;
   g_lastTransitionUs = 0;
@@ -211,7 +222,7 @@ bool hallSpeedInit(const HallSpeedConfig& config) {
   return true;
 }
 
-bool hallSpeedGetSnapshot(HallSpeedSnapshot& snapshot) {
+bool hallSpeedGetSnapshot(HallSpeedSnapshot& snapshot, HallWindow* window) {
   snapshot = {};
   snapshot.driverReady = g_initialized;
   if (!g_initialized) {
@@ -229,6 +240,11 @@ bool hallSpeedGetSnapshot(HallSpeedSnapshot& snapshot) {
   int8_t directionSign = 0;
 
   portENTER_CRITICAL(&g_mux);
+  if (window) {
+    if (g_window.size && uint32_t(micros() - g_lastTransitionUs) > g_config.rpmTimeoutUs)
+      g_window.clear();
+    *window = g_window;
+  }
   snapshot.detail = g_detail;
   hallMask = g_hallMask;
   hasTransition = g_hasTransition;
@@ -289,6 +305,7 @@ void hallSpeedGetConfig(HallSpeedConfig& config) {
 
 void hallSpeedResetStats() {
   portENTER_CRITICAL(&g_mux);
+  g_window.clear();
   g_hasTransition = false;
   g_transitionPeriodUs = 0;
   g_lastTransitionUs = 0;

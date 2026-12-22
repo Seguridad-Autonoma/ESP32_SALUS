@@ -334,3 +334,41 @@ dejan de reiniciar el plazo. No hay retención automática en pendiente.
 La ISR lee los tres Hall desde una única muestra de GPIO.in. Una repetición
 sigue registrada y no se acepta como avance. Medir el origen de las repeticiones
 con tracción físicamente aislada antes de concluir que son interferencia.
+
+## Observador Hall de seis intervalos
+
+El PID conserva su medición de un período y filtro de 45 ms. Después de cada
+cálculo exitoso del PID, se registra otra estimación sobre la misma captura.
+La ISR guarda siete tiempos en RAM. La tarea de control toma hasta seis
+intervalos consecutivos de un mismo sentido que entren en 40 ms. Si el último
+supera ese plazo, usa solo ese intervalo. Divide la distancia total por el
+tiempo transcurrido. El filtro paralelo usa la misma limitación de 20 m/s²
+y constante de 35 ms. La lectura cruda alternativa se registra sin recorte,
+el filtro limita su entrada al máximo configurado.
+
+Un salto, una repetición, 000/111, una inversión, un intervalo nulo, el
+vencimiento de señal o el reinicio de estadísticas invalidan la ventana.
+El filtro se inicializa con la primera estimación válida de la nueva secuencia.
+Con menos de dos marcas válidas se informa n=0 y nan en ambas columnas nuevas.
+Excluir estos casos de la comparación y medir su frecuencia por separado.
+El observador no escribe en NVS ni publica por UART.
+
+Por Telnet, `spid.obs` devuelve la última muestra. `spid.obs N` lee desde
+el número de secuencia N inclusive, hasta 12 filas por consulta. La respuesta
+termina con `[OBS] next=N end=M`. Continuar desde next. Si next coincide con
+end, esperar muestras nuevas. Si aparece unavailable, la secuencia solicitada
+no está disponible. Marcar la discontinuidad y retomar desde el cursor devuelto.
+Se guardan 128 muestras en RAM (~4 s a 31 ms). Para una pasada completa leer
+cada 250 ms desde otro equipo y conservar los números de secuencia. Sin PID
+activo la última muestra puede ser antigua. Comprobar ms y secuencia.
+
+```text
+[OBS] seq,ms,consigna,sentido,modo,cruda_PI,filtrada_PI,cruda_obs,filtrada_obs,n,ventana_us
+```
+
+Tiempo desde arranque en ms. Consigna firmada y magnitudes de velocidad en m/s.
+Sentido Hall +1 avance, -1 reversa, 0 desconocido. Modo numérico del PI activo.
+La consulta no dispara movimiento ni cambia el control. Para validación en
+placa comprobar pila y tiempos de ciclo, RC, failsafe y continuidad de UART.
+Comparar con GPS sincronizado en recta, desaceleración, giro y reversa antes
+de considerar cualquier cambio en la realimentación.

@@ -41,7 +41,8 @@ struct HallSpeedSnapshot {
 };
 
 bool hallSpeedInit(const HallSpeedConfig& config);
-bool hallSpeedGetSnapshot(HallSpeedSnapshot& snapshot);
+struct HallWindow;
+bool hallSpeedGetSnapshot(HallSpeedSnapshot& snapshot, HallWindow* window = nullptr);
 void hallSpeedGetConfig(HallSpeedConfig& config);
 void hallSpeedResetStats();
 
