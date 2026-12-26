@@ -1,4 +1,5 @@
 #include <cmath>
+#include <initializer_list>
 // Host-only exercises for the real speedPidCompute. No GPIO, UART or NVS.
 // Run through traction_health_regression.py with the 21-Dec field calibration.
 static void exerciseTractionResponse() {
@@ -35,9 +36,10 @@ static void exerciseTractionResponse() {
         auto small=step(1.04f);
         assert(small.measuredFilteredMps>1 && small.mode==Mode::kNormal);
         assert(small.throttlePercent<before.throttlePercent && small.brakePercent==0);
-        assert(before.iTerm>1 && small.iTerm==before.iTerm);
+        assert(before.iTerm>1 && small.iTerm<before.iTerm);
+        assert(fabsf(small.iTerm-before.iTerm+.5f*(before.throttlePercent-small.throttlePercent))<.001f);
         auto back=step(.94f);
-        assert(back.mode==Mode::kNormal && back.iTerm==before.iTerm);
+        assert(back.mode==Mode::kNormal && back.iTerm==small.iTerm);
         SpeedTraceEvent event{};
         assert(speedPidTrace(0,event) && event.cause==SpeedTraceCause::Recovered);
         assert(event.count==12 && event.samples[10].timer==.031f);
@@ -48,7 +50,7 @@ static void exerciseTractionResponse() {
         assert(again.measuredFilteredMps>1 && again.mode==Mode::kNormal);
         for(int j=0;j<6;++j) {
             auto sustained=step(1.02f);
-            assert(sustained.mode==Mode::kNormal && sustained.iTerm==again.iTerm);
+            assert(sustained.mode==Mode::kNormal && sustained.iTerm<=again.iTerm && sustained.iTerm>=0);
             assert(sustained.throttlePercent<again.throttlePercent);
             again=sustained;
         }
@@ -66,7 +68,7 @@ static void exerciseTractionResponse() {
         approach();
         assert(step(1.10f,1.f,false).mode==Mode::kOverspeed);
         approach();
-        assert(step(1.30f).mode==Mode::kOverspeed);
+        assert(step(1.50f).mode==Mode::kOverspeed);
         assert(speedPidTrace(0,event) && event.cause==SpeedTraceCause::Limit);
         assert(step(1.30f).brakePercent>0);
         approach();
@@ -137,6 +139,43 @@ static void exerciseTractionResponse() {
         assert(false);
         return -1.f;
     };
+    // One Hall pulse straddling the PI deadband must not latch the full hold.
+    for (float peak : {1.649f,1.651f,1.724f,1.726f}) {
+        cruise();
+        auto prior=step(1.59f,1.6f);
+        auto out=step(1.59f+(peak-1.59f)*.076f/.031f,1.6f);
+        assert(fabsf(out.measuredFilteredMps-peak)<.0001f);
+        if (peak>1.7251f) {
+            assert(out.mode==Mode::kOverspeed && out.brakePercent>0 && out.iTerm==0);
+            continue;
+        }
+        assert(out.mode==Mode::kNormal && out.brakePercent==0);
+        float drop=prior.throttlePercent-out.throttlePercent;
+        assert(drop>0 && drop<=45.f*.031f+.001f);
+        float expected=prior.iTerm+2.f*out.errorMps*.031f-.5f*drop;
+        assert(fabsf(out.iTerm-expected)<.001f);
+        assert(fabsf(out.pidUnsatOutput-out.pTerm-out.iTerm-out.dTerm)<.001f);
+        assert(out.throttlePidDeltaPercent==out.pidSatOutput);
+    }
+    // Crossing the two easing ranges does not restart confirmation.
+    cruise();
+    for (int j=0;j<7;++j) {
+        auto out=step(j<3 ? 1.64f : 1.69f,1.6f);
+        assert(out.mode==Mode::kNormal && out.brakePercent==0);
+    }
+    assert(step(1.69f,1.6f).mode==Mode::kOverspeed);
+    assert(speedPidTrace(0,saved) && saved.cause==SpeedTraceCause::Persistent);
+    cruise();
+    assert(step(1.8f,1.6f).mode==Mode::kNormal);
+    assert(step(2.f,1.6f).brakePercent>0);
+    cruise();
+    step(1.8f,1.6f);
+    assert(step(1.7f,1.6f,false).mode==Mode::kOverspeed);
+    cruise();
+    step(1.8f,1.6f);
+    assert(step(1.7f,1.55f).mode==Mode::kOverspeed);
+    // A tighter hys still forces full mode below the brake threshold.
+    assert(speedPidSetOverspeedReleaseHysteresisMps(.05f));
     float initial=cruise();
     for (int i=0;i<2;++i) {
         auto peak=step(1.8f,1.6f);
@@ -154,6 +193,7 @@ static void exerciseTractionResponse() {
         assert(recover()==0);
     }
     speedPidReset();
+    assert(speedPidSetOverspeedReleaseHysteresisMps(.30f));
     assert(speedPidSetThrottleBaseAtMaxSpeedPercent(55));
     fprintf(stderr,"PASS: overspeed, feedback, trace retention and four field profiles\n");
 }
