@@ -11,6 +11,8 @@ constexpr float kOutputMinPercent = 0.0f;
 constexpr float kOutputMaxPercent = 100.0f;
 constexpr float kMinorOverspeedLimitMps = 0.05f;
 constexpr float kOverspeedConfirmSec = 0.240f;
+constexpr float kOverspeedIntegralRetention = 0.5f;
+constexpr float kIntegralPerThrottlePoint = 0.5f;
 constexpr float kMinorReductionPctPerSec = 40.0f;
 
 // Protected by g_speedPidMux. Keep only completed episodes, even across PI resets.
@@ -818,13 +820,16 @@ bool speedPidCompute(float targetRawMps,
   } else {
     // Only steady forward tracking can defer the mode change. Never defer
     // a brake request, a lower setpoint, a ramp or a loss of feedback.
+    const float throttleDownStep = config.throttleSlewDownPctPerSec * dtSeconds;
     const float excess = measuredFilteredMps - targetRampedMps;
-    const bool minor = allowMinorOverspeed && feedbackOk && requestActiveNow &&
-        prevMode == SpeedPidMode::kNormal && !stallAssistActive &&
-        targetRawMps == prevTargetRawMps && prevTargetRampedMps == targetRawMps &&
-        excess > 0.0f && excess <= kMinorOverspeedLimitMps &&
-        excess <= config.overspeedReleaseHysteresisMps && excess < config.deadbandMps &&
-        excess * 100.0f < config.overspeedBrakeDeadbandPercent * maxSpeed;
+    const bool steadyForward = allowMinorOverspeed && feedbackOk && requestActiveNow &&
+        targetRawMps == prevTargetRawMps && targetRawMps == targetRampedMps &&
+        targetRawMps == prevTargetRampedMps && prevBrakeFilteredPercent == 0.0f;
+    const float brakeDemand = (excess * 100.0f) / fmaxf(maxSpeed, 0.1f);
+    const bool minor = steadyForward && prevMode == SpeedPidMode::kNormal &&
+        !stallAssistActive && config.deadbandMps > 0.0f && excess > 0.0f &&
+        excess <= config.overspeedReleaseHysteresisMps &&
+        brakeDemand < config.overspeedBrakeDeadbandPercent;
     if (minor) minorOverspeedSec = prevMinorOverspeedSec + dtSeconds;
     const bool easing = minor && minorOverspeedSec < kOverspeedConfirmSec;
     const bool overspeedEntry = excess > 0.0f && !easing;
@@ -850,8 +855,14 @@ bool speedPidCompute(float targetRawMps,
       overspeedHoldRemainingSec = 0.0f;
     }
 
+    // Keep memory only across a short, unbraked forward excursion.
+    // The stored term contributes nothing until NORMAL resumes.
     if (mode != prevMode) {
-      integral = 0.0f;
+      if (steadyForward && prevMode == SpeedPidMode::kNormal && mode == SpeedPidMode::kOverspeed) {
+        integral *= kOverspeedIntegralRetention;
+      } else if (!(steadyForward && prevMode == SpeedPidMode::kOverspeed && mode == SpeedPidMode::kNormal)) {
+        integral = 0.0f;
+      }
       pidPrevError = 0.0f;
       firstRun = true;
       derivativeFiltered = 0.0f;
@@ -872,11 +883,14 @@ bool speedPidCompute(float targetRawMps,
       if (overspeedErrorMps < 0.0f) {
         overspeedErrorMps = 0.0f;
       }
-      const float brakeLinear =
-          (overspeedErrorMps * 100.0f) / ((maxSpeed > 0.1f) ? maxSpeed : 0.1f);
+      const float brakeLinear = fmaxf(0.f, brakeDemand);
       overspeedBrakeRawPercent = clampf(brakeLinear, 0.0f, config.overspeedBrakeMaxPercent);
       if (overspeedBrakeRawPercent < config.overspeedBrakeDeadbandPercent) {
         overspeedBrakeRawPercent = 0.0f;
+      }
+      if (!steadyForward || brakeLinear >= config.overspeedBrakeDeadbandPercent ||
+          overspeedHoldRemainingSec <= 0.0f) {
+        integral = 0.0f;
       }
       throttleRawPercent = 0.0f;
       throttleBasePercent = 0.0f;
@@ -965,11 +979,14 @@ bool speedPidCompute(float targetRawMps,
         integratorClamped = true;
       }
 
-      iTerm = integral;
-      pidUnsatOutput = pTerm + iTerm + dTerm;
-      pidSatOutput = clampf(pidUnsatOutput, pidSatMin, pidSatMax);
-      throttleSaturated = fabsf(pidUnsatOutput - pidSatOutput) > 1e-4f;
-      throttlePidDeltaPercent = pidSatOutput;
+      const auto updatePidTerms = [&]() {
+        iTerm = integral;
+        pidUnsatOutput = pTerm + iTerm + dTerm;
+        pidSatOutput = clampf(pidUnsatOutput, pidSatMin, pidSatMax);
+        throttleSaturated = fabsf(pidUnsatOutput - pidSatOutput) > 1e-4f;
+        throttlePidDeltaPercent = pidSatOutput;
+      };
+      updatePidTerms();
       throttleCmdPreSlewPercent = throttleBaseActive ? (throttleBasePercent + throttlePidDeltaPercent)
                                                      : pidSatOutput;
       throttleRawPercent = clampf(throttleCmdPreSlewPercent, kOutputMinPercent, kOutputMaxPercent);
@@ -1027,23 +1044,32 @@ bool speedPidCompute(float targetRawMps,
         launchAssistActive = true;
       }
 
+      if (easing) {
+        // Withdraw drive immediately. Larger excess uses the full downward
+        // slew, without latching the hold on a single sub-brake sample.
+        const bool marginal = excess <= kMinorOverspeedLimitMps && excess < config.deadbandMps;
+        const float reduction = marginal ? kMinorReductionPctPerSec * dtSeconds *
+                                              (excess / kMinorOverspeedLimitMps)
+                                         : throttleDownStep;
+        throttleRawPercent = fminf(throttleRawPercent, fmaxf(0.f, prevThrottleFilteredPercent - reduction));
+        throttleCmdPreSlewPercent = throttleRawPercent;
+        overspeedErrorMps = excess;
+        // Track only the withdrawal possible this tick. Update I for the
+        // next tick and diagnostics without subtracting it twice from drive.
+        const float loss = clampf(prevThrottleFilteredPercent - throttleRawPercent, 0.f, throttleDownStep);
+        if (integral > 0.f) {
+          integral = fmaxf(0.f, integral - kIntegralPerThrottlePoint * loss);
+          updatePidTerms();
+        }
+      }
+
       pidPrevError = errorMps;
       firstRun = false;
     }
 
-    if (easing) {
-      // Never increase drive during a marginal excess. The configured
-      // downward slew still caps the change. Keep any lower PI request.
-      const float reduction = kMinorReductionPctPerSec * dtSeconds *
-                              (excess / kMinorOverspeedLimitMps);
-      throttleRawPercent = fminf(throttleRawPercent, fmaxf(0.f, prevThrottleFilteredPercent - reduction));
-      throttleCmdPreSlewPercent = throttleRawPercent;
-      overspeedErrorMps = excess;
-    }
     // Aplicar slew de throttle tanto en NORMAL como en OVERSPEED.
     // En FAILSAFE se conserva corte inmediato.
     const float throttleUpStep = config.throttleSlewUpPctPerSec * dtSeconds;
-    const float throttleDownStep = config.throttleSlewDownPctPerSec * dtSeconds;
     if (!requestActiveNow) {
       throttleRawPercent = 0.0f;
       throttleFilteredPercent = 0.0f;

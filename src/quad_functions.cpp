@@ -14,6 +14,7 @@
 
 #include "fs_ia6.h"
 #include "hall_speed.h"
+#include "hall_observer.h"
 #include "ota_telnet.h"
 #include "pi_comms.h"
 #include "system_diag.h"
@@ -1211,6 +1212,7 @@ void taskQuadDriveControl(void* parameter) {
   SpeedControlSource lastSpeedControlSource = SpeedControlSource::kNone;
   int64_t lastLoopUs = esp_timer_get_time();
   TractionGuard traction;
+  HallShadow shadow{};
   bool speedPidWasActive = false;
   bool lastFailsafeState = false;
   bool lastOverspeedState = false;
@@ -1529,8 +1531,9 @@ void taskQuadDriveControl(void* parameter) {
 
     // Use the same sample for PID and output arbitration. Relay changes
     // always require a valid raw mask, even when cruising bridges a glitch.
+    HallWindow window{};
     HallSpeedSnapshot speedSnapshot{};
-    const bool hallReady = hallSpeedGetSnapshot(speedSnapshot) && speedSnapshot.driverReady;
+    const bool hallReady = hallSpeedGetSnapshot(speedSnapshot, &window) && speedSnapshot.driverReady;
     const bool directionValid = hallReady && speedSnapshot.hallMask > 0 && speedSnapshot.hallMask < 7;
     bool toleratedMask = false;
     if (speedControlSource == SpeedControlSource::kNone) traction.awaitingEdge = false;
@@ -1718,6 +1721,26 @@ void taskQuadDriveControl(void* parameter) {
               speedControlSource == SpeedControlSource::kPiSpeedPid &&
                   speedTargetSignedMps > 0.05f && directionValid && !transitionStale &&
                   speedPidSeenTransition);
+
+      // Read-only comparison after the controller has produced its outputs.
+      if (speedComputed) {
+        if (!speedPidWasActive || speedControlSource != lastSpeedControlSource ||
+            directionChanged || simulateDriveReentry) shadow.primed = false;
+        HallObservation obs{};
+        obs.ms = millis();
+        obs.target = speedTargetSignedMps;
+        obs.raw = speedOutput.measuredRawMps;
+        obs.filtered = speedOutput.measuredFilteredMps;
+        obs.mode = static_cast<uint8_t>(speedOutput.mode);
+        obs.direction = static_cast<int8_t>(speedSnapshot.direction);
+        if (directionValid && !transitionStale && speedSnapshot.transitionPeriodUs) {
+          obs.measure(window, speedAbsMps, speedSnapshot.transitionPeriodUs);
+        }
+        shadow.update(obs, window.generation, dtSeconds, speedMaxForwardMps);
+        hallObserverRecord(obs);
+      } else {
+        shadow.primed = false;
+      }
 
       if (!speedComputed) {
         speedPidFeedbackOk = false;

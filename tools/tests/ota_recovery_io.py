@@ -10,6 +10,9 @@ stubs = r'''
 #include <cassert>
 #include <cstring>
 #include "ota_guard.h"
+#include "steering_interlock.h"
+SteeringInterlock::State steering = SteeringInterlock::Ready;
+SteeringInterlock::State steeringHealth() { return steering; }
 namespace otaGuard {
 std::atomic<Mode> mode{Mode::Recovery};
 bool acceptsUpload() { return mode.load()!=Mode::Trial; }
@@ -69,6 +72,8 @@ int main() {
   serviceOta();
   assert(!g_rescueApActive && ArduinoOTA.count==1201);
   assert(applyThrottleActuation(false,10)==10 && applyThrottleActuation(true,10)==0);
+  steering=SteeringInterlock::StaleTrip;
+  assert(applyThrottleActuation(false,10)==0);
 }
 '''
 parts = [definition(wifi, 'void '+name+'(') for name in

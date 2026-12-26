@@ -5,7 +5,7 @@ import tempfile
 
 from uart_tx_no_battery_regression import ROOT, definition
 
-src = (ROOT / 'src/hall_speed.cpp').read_text()
+
 code = r"""
 // Reproduce the Arduino.h macro present in the PlatformIO build.
 #include <stdint.h>
@@ -14,24 +14,16 @@ uint16_t makeWord(uint8_t hi, uint8_t lo) { return (hi << 8) | lo; }
 #include "traction_trace.h"
 #include <cassert>
 #include <cstdio>
-#define IRAM_ATTR
-#define portENTER_CRITICAL_ISR(x)
-#define portEXIT_CRITICAL_ISR(x)
-struct {bool directionInverted, activeLow; uint8_t pinA=26,pinB=27,pinC=14;} g_config{};
-int reads=0;
+#include "hall_observer.cpp"
+int reads = 0;
 struct {struct {operator uint32_t() const {++reads;return value;} uint32_t value;} in;} GPIO;
 void setPins(uint8_t v) {
     GPIO.in.value=((v&1u)<<26)|((v&2u)<<26)|((v&4u)<<12);
 }
-uint8_t pins;
-uint32_t micros() {static uint32_t us; return us+=100;}
-
-""" + src[src.index('HallDetail g_detail'):src.index('portMUX_TYPE g_mux')]
-for signature in ('uint8_t IRAM_ATTR readHallMaskFromPins(',
-                  'int8_t IRAM_ATTR hallMaskToSequenceIndex(',
-                  'int8_t IRAM_ATTR directionSignFromTransition(',
-                  'void IRAM_ATTR onHallSensorChange('):
-    code += definition(src, signature)
+uint32_t clockUs = 0;
+uint32_t micros() {return clockUs;}
+#include "hall_speed.cpp"
+"""
 code += definition((ROOT / 'src/pi_comms.cpp').read_text(), 'uint8_t crc8_maxim(')
 code += r"""
 struct Hall {
@@ -48,6 +40,7 @@ struct Drive {
     DriveDetail detail{};
 };
 int main(){
+    g_config.pinA=26; g_config.pinB=27; g_config.pinC=14;
     for (int low=0;low<=1;++low) {
         g_config.activeLow=low;
         for (int mask=0;mask<8;++mask) {
@@ -56,10 +49,82 @@ int main(){
             assert(reads==1);
         }
     }
+    setPins(1);
+    assert(hallSpeedInit({26,27,14,false,false,8,10.f,.45f,500000}));
+    HallWindow w;
+    HallSpeedSnapshot h0{};
+    auto tick = [&](int mask, uint32_t dt){
+        clockUs += dt;
+        setPins(mask);
+        onHallSensorChange();
+        assert(hallSpeedGetSnapshot(h0, &w));
+    };
+    uint8_t n;
+    clockUs = UINT32_MAX - 9000;
+    tick(5, 1000);
+    assert(!w.span(n) && !n);
+    for(int mask: {4,6,2,3,1,5}) tick(mask,4000);
+    assert(w.span(n)==24000 && n==6);
+    tick(4,3000);
+    assert(w.span(n)==23000 && n==6);
+    assert(fabsf(h0.speedMps - PI*.45/240/.003)<1e-5);
+    HallObservation pair{};
+    pair.measure(w, fabsf(h0.speedMps), h0.transitionPeriodUs);
+    assert(pair.intervals==6 && fabsf(pair.candidate-PI*.45/240*6/.023)<1e-5);
+    tick(6,30000);
+    assert(w.span(n)==37000 && n==3);
+    tick(2,45000);
+    assert(w.span(n)==45000 && n==1);
+    pair.measure(w, fabsf(h0.speedMps), h0.transitionPeriodUs);
+    assert(fabsf(pair.candidate-h0.speedMps)<1e-6);
+    tick(6,1000);
+    assert(!w.span(n) && h0.direction==HallDirection::kReverse);
+    tick(4,3000);
+    assert(w.span(n)==3000 && n==1);
+    tick(4,100);
+    assert(!w.span(n) && h0.transitionPeriodUs==3000);
+    tick(5,2000);
+    tick(1,2000);
+    tick(6,2000);
+    assert(!w.span(n));
+    tick(0,2000);
+    assert(!w.span(n));
+    tick(7,2000);
+    assert(!w.span(n));
+    tick(1,100);
+    tick(5,2000);
+    tick(4,2000);
+    assert(w.span(n)==2000);
+    clockUs+=500001;
+    assert(hallSpeedGetSnapshot(h0,&w) && !w.span(n) && h0.speedMps==0);
+    tick(6,2000);
+    assert(!w.span(n));
+    hallSpeedResetStats();
+    assert(hallSpeedGetSnapshot(h0,&w) && !w.span(n));
+    HallShadow filter;
+    HallObservation r{};
+    r.intervals=6; r.candidate=1.f;
+    filter.update(r,1,.035f,4.f);
+    assert(r.ema35==1.f);
+    r.candidate=1.4f;
+    filter.update(r,1,.035f,4.f);
+    assert(fabsf(r.ema35-1.2f)<1e-6);
+    r.candidate=3.f;
+    filter.update(r,1,.035f,4.f);
+    assert(fabsf(r.ema35-1.55f)<1e-6);
+    filter.update(r,2,.035f,4.f);
+    assert(r.ema35==3.f);
+    r.intervals=0;
+    filter.update(r,2,.035f,4.f);
+    assert(isnan(r.ema35));
+    for(unsigned j=0;j<130;++j){r.ms=j; hallObserverRecord(r);}
+    assert(hallObserverNext()==130 && !hallObserverRead(1,r));
+    assert(hallObserverRead(2,r) && r.ms==2);
+    assert(hallObserverRead(129,r) && r.ms==129 && !hallObserverRead(130,r));
     g_config.activeLow=false;
     g_hallMask=1;
     for (uint8_t v: {5,4,4,0,7,1,6}) {
-        setPins(v);
+        clockUs+=100; setPins(v);
         onHallSensorChange();
     }
     assert(g_detail.zero==1 && g_detail.seven==1 && g_detail.repeated==1);
@@ -98,8 +163,25 @@ int main(){
 }
 """
 with tempfile.TemporaryDirectory() as tmp:
+    (Path(tmp)/'soc').mkdir()
+    (Path(tmp)/'soc/gpio_struct.h').touch()
+    (Path(tmp)/'Arduino.h').write_text('''#pragma once
+#include <stdint.h>
+#define IRAM_ATTR
+#define PI 3.141592653589793
+#define INPUT 0
+#define CHANGE 0
+#define pinMode(...)
+#define attachInterrupt(...)
+#define portMUX_TYPE int
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(x) (void)(x)
+#define portEXIT_CRITICAL(x) (void)(x)
+#define portENTER_CRITICAL_ISR portENTER_CRITICAL
+#define portEXIT_CRITICAL_ISR portEXIT_CRITICAL
+''')
     test = Path(tmp) / 'trace'
     subprocess.run(['g++', '-std=c++17', '-Wall', '-Werror', '-fsanitize=undefined',
-                    '-include', 'initializer_list', '-I', str(ROOT / 'include'),
+                    '-include', 'initializer_list', '-I', tmp, '-I', str(ROOT/'src'), '-I', str(ROOT / 'include'),
                     '-x', 'c++', '-', '-o', str(test)], input=code, text=True, check=True)
     subprocess.run([str(test)], check=True)

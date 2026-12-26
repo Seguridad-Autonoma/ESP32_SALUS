@@ -71,9 +71,13 @@ Accion:
 
 ### `OVERSPEED`
 
-La salida de aceleración empieza a bajar en el primer ciclo de exceso. Solo se difiere el cambio de modo en avance por Pi con Hall válido, transiciones recientes ya observadas, consigna constante, rampa completa y modo normal. La tolerancia está limitada a 0,05 m/s, al parámetro histórico `spid.hys` y al interior de la banda muerta del PI. Nunca se difiere un exceso que alcance el umbral de freno. En RC, reversa y cambios de consigna la entrada es inmediata.
+En avance autónomo con Hall válido y reciente, pedido estable, rampa completa, sin freno residual ni asistencia de arranque por estancamiento, se retira potencia desde el primer ciclo de exceso. Se permite regulación continua desde NORMAL si la banda muerta del PI es positiva, el exceso no supera `spid.hys` y sigue estrictamente por debajo del umbral de freno. Con máximo 4,17 m/s y banda de freno del 3 %, ese umbral es 0,1251 m/s sobre la consigna. En RC, marcha atrás, cambios de consigna o al alcanzar el umbral de freno se mantiene la entrada inmediata al modo completo.
 
-Dentro de esa excepción, el PI conserva su integral y reduce la salida anterior a razón de 40 puntos porcentuales/s multiplicados por el exceso dividido por 0,05 m/s, respetando cualquier pedido inferior del PI y el límite de pendiente. Si el exceso persiste hasta acumular 240 ms de ciclos, se entra en OVERSPEED completo. Con ciclos de 31 ms esto ocurre en la octava detección consecutiva. Un ciclo sin exceso reinicia la cuenta. El modo completo borra la integral y retira potencia con la pendiente descendente. El freno proporcional conserva sus límites y banda muerta. Se sale una vez cumplida la retención y con velocidad filtrada igual o inferior a la consigna. En neutro con lectura cero se descarta el residuo del filtro inferior a 0,001 m/s.
+- Hasta 0,05 m/s de exceso y dentro de la banda muerta, se reduce la salida anterior a 40 puntos/s multiplicados por el exceso dividido por 0,05 m/s. Para excesos mayores dentro de la zona continua se usa toda la pendiente descendente. Se respeta todo pedido inferior del PI y el límite de pendiente.
+- Después de calcular el mando del ciclo, se descarga la integral positiva en 0,5 puntos por punto de acelerador retirado tras limitar la pendiente, sin hacerla negativa. El diagnóstico PI refleja el estado actualizado. El mando previo a la rampa ya incluye la retirada y no se descuenta dos veces.
+- Los dos intervalos comparten el temporizador de 240 ms. Con ciclos de 31 ms se activa OVERSPEED en la octava detección consecutiva. Un ciclo sin exceso reinicia la cuenta. En OVERSPEED se mantiene la retirada de potencia, el freno proporcional y la retención de modo hasta cumplir el tiempo configurado y volver a la consigna o por debajo.
+
+En avance autónomo con Hall válido y reciente, sin freno y con consigna estable y rampa completa, se guarda el 50 % de la integral una sola vez al entrar en OVERSPEED desde NORMAL. Durante OVERSPEED el aporte I sigue en cero. Se descarta la memoria si se pierde alguna condición, se alcanza el umbral de freno o sigue habiendo exceso al vencer la retención de modo. Al volver a NORMAL el PI sigue integrando desde el valor conservado. Para la prueba 30/65 verificar ambos extremos tras la OTA y reponer en RAM el extremo superior si el reinicio recargó 55.
 
 La gracia de inicio requiere una transición desde neutro. Un cambio de modo no concede una gracia nueva. Al perder realimentación después de esa gracia, la misma orden continua no permite reintentar el arranque desde FAILSAFE sin recuperar señal.
 
@@ -311,12 +315,12 @@ demanda activa se inhibe la salida. Al volver una lectura válida puede
 recuperarse con la orden todavía activa. Soltar el mando antes de intervenir.
 ### Registro de excesos en RAM
 
-En mantenimiento usar `spid.trace 0` por Telnet para el último evento y edades 1 a 7 para los anteriores. Cada consulta devuelve un evento con ID, tiempo desde arranque en ms y hasta 12 ciclos terminando en la transición. Columnas dt (s), consigna de rampa, Hall crudo y filtrado (m/s), acelerador en %, integral en puntos y tiempo consecutivo de exceso menor (s). El temporizador vuelve a cero al salir del intervalo menor. La consulta no borra eventos. La rodadura en neutro no abre nuevos episodios de sobrevelocidad. El reinicio de placa sí. Sin escrituras NVS ni tráfico UART adicional.
+En mantenimiento usar `spid.trace 0` por Telnet para el último evento y edades 1 a 7 para los anteriores. Cada consulta devuelve un evento con ID, tiempo desde arranque en ms y hasta 12 ciclos terminando en la transición. Columnas dt (s), consigna de rampa, Hall crudo y filtrado (m/s), acelerador en %, integral en puntos y tiempo consecutivo de exceso en regulación continua (s). El temporizador vuelve a cero al salir de la zona continua. La consulta no borra eventos. La rodadura en neutro no abre nuevos episodios de sobrevelocidad. El reinicio de placa sí. Sin escrituras NVS ni tráfico UART adicional.
 
-- recovered indica retorno a consigna tras exceso menor. interrupted indica interrupción.
+- recovered indica retorno a consigna tras regulación continua. interrupted indica interrupción.
 - persistent indica entrada por duración. limit indica exceso superior a 0,05 m/s. ineligible agrupa las demás condiciones de entrada inmediata.
 
-Candidato experimental para dos rectas a 1 m/s. Mantener ganancias de A y contrastar contra GNSS. El plazo de 240 ms requiere validación física.
+Validación pendiente en banco y en campo con 30/65 y PID 10/2/0. Contrastar con GNSS los excesos, las caídas y los pedidos de freno. Verificar la respuesta en descensos y con cambios de consigna.
 
 ### Reversión de bloqueos Hall · 21/12/2026
 
@@ -334,3 +338,43 @@ dejan de reiniciar el plazo. No hay retención automática en pendiente.
 La ISR lee los tres Hall desde una única muestra de GPIO.in. Una repetición
 sigue registrada y no se acepta como avance. Medir el origen de las repeticiones
 con tracción físicamente aislada antes de concluir que son interferencia.
+
+## Observador Hall de seis intervalos
+
+El PID conserva su medición de un período y filtro de 45 ms. Después de cada
+cálculo exitoso del PID, se registra otra estimación sobre la misma captura.
+La ISR guarda siete tiempos en RAM. La tarea de control toma hasta seis
+intervalos consecutivos de un mismo sentido que entren en 40 ms. Si el último
+supera ese plazo, usa solo ese intervalo. Divide la distancia total por el
+tiempo transcurrido. El filtro paralelo usa la misma limitación de 20 m/s²
+y constante de 35 ms. La lectura cruda alternativa se registra sin recorte,
+el filtro limita su entrada al máximo configurado.
+
+Un salto, una repetición, 000/111, una inversión, un intervalo nulo, el
+vencimiento de señal o el reinicio de estadísticas invalidan la ventana.
+El filtro se inicializa con la primera estimación válida de la nueva secuencia.
+Con menos de dos marcas válidas se informa n=0 y nan en ambas columnas nuevas.
+Excluir estos casos de la comparación y medir su frecuencia por separado.
+El observador no escribe en NVS ni publica por UART.
+
+Por Telnet, `spid.obs` devuelve la última muestra. `spid.obs N` lee desde
+el número de secuencia N inclusive, hasta 12 filas por consulta. La respuesta
+termina con `[OBS] next=N end=M`. Continuar desde next. Si next coincide con
+end, esperar muestras nuevas. Si aparece unavailable, la secuencia solicitada
+no está disponible. Marcar la discontinuidad y retomar desde el cursor devuelto.
+Se guardan 128 muestras en RAM (~4 s a 31 ms). Para una pasada completa leer
+cada 250 ms desde otro equipo y conservar los números de secuencia. Sin PID
+activo la última muestra puede ser antigua. Comprobar ms y secuencia.
+
+```text
+[OBS] seq,ms,consigna,sentido,modo,cruda_PI,filtrada_PI,cruda_obs,filtrada_obs,n,ventana_us
+```
+
+Tiempo desde arranque en ms. Consigna firmada y magnitudes de velocidad en m/s.
+Sentido Hall +1 avance, -1 reversa, 0 desconocido. Modo numérico del PI activo.
+La consulta no dispara movimiento ni cambia el control. Para validación en
+placa comprobar pila y tiempos de ciclo, RC, failsafe y continuidad de UART.
+Comparar con GPS sincronizado en recta, desaceleración, giro y reversa antes
+de considerar cualquier cambio en la realimentación.
+
+[Resultados de regulación continua y calibración de campo del 26/12/2026](docs/REGULACION_CONTINUA_2026-12-26.md)
