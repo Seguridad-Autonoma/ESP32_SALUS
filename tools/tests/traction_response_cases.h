@@ -117,5 +117,43 @@ static void exerciseTractionResponse() {
     SpeedTraceEvent saved{};
     assert(speedPidTrace(0,saved) && saved.id == newest.id);
     assert(speedPidTrace(7,saved) && saved.id == oldest.id);
+    // Field curve 30/65. Return inside the deadband to isolate stored I.
+    assert(speedPidSetThrottleBaseAtMaxSpeedPercent(65));
+    auto cruise = [&]() {
+        speedPidReset();
+        for (int i=0;i<70;++i) step(0,1.6f);
+        for (int i=0;i<100;++i) step(1.4f,1.6f);
+        for (int i=0;i<30;++i) step(1.59f,1.6f);
+        auto out=step(1.59f,1.6f);
+        assert(out.mode==Mode::kNormal && out.iTerm>1);
+        return out.iTerm;
+    };
+    auto recover = [&]() {
+        for (int i=0;i<30;++i) {
+            auto out=step(1.59f,1.6f);
+            if (out.mode==Mode::kNormal) return out.iTerm;
+            assert(out.mode==Mode::kOverspeed && out.iTerm==0);
+        }
+        assert(false);
+        return -1.f;
+    };
+    float initial=cruise();
+    for (int i=0;i<2;++i) {
+        auto peak=step(1.8f,1.6f);
+        assert(peak.mode==Mode::kOverspeed && peak.brakePercent==0 && peak.iTerm==0);
+        initial*=.5f;
+        assert(recover()==initial);
+    }
+    for (int i=0;i<5;++i) {
+        cruise();
+        assert(step(1.8f,1.6f,i!=0).mode==Mode::kOverspeed);
+        if (i==1) step(1.59f,1.6f,false); // stale Hall during hold
+        if (i==2) step(1.59f,1.59f); // changed demand
+        if (i==3) assert(step(2.f,1.6f).brakePercent>0);
+        if (i==4) for (int j=0;j<12;++j) step(1.62f,1.6f);
+        assert(recover()==0);
+    }
+    speedPidReset();
+    assert(speedPidSetThrottleBaseAtMaxSpeedPercent(55));
     fprintf(stderr,"PASS: overspeed, feedback, trace retention and four field profiles\n");
 }

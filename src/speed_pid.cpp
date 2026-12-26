@@ -11,6 +11,7 @@ constexpr float kOutputMinPercent = 0.0f;
 constexpr float kOutputMaxPercent = 100.0f;
 constexpr float kMinorOverspeedLimitMps = 0.05f;
 constexpr float kOverspeedConfirmSec = 0.240f;
+constexpr float kOverspeedIntegralRetention = 0.5f;
 constexpr float kMinorReductionPctPerSec = 40.0f;
 
 // Protected by g_speedPidMux. Keep only completed episodes, even across PI resets.
@@ -850,8 +851,17 @@ bool speedPidCompute(float targetRawMps,
       overspeedHoldRemainingSec = 0.0f;
     }
 
+    // Keep memory only across a short, unbraked forward excursion.
+    // The stored term contributes nothing until NORMAL resumes.
+    const bool steadyForward = allowMinorOverspeed && feedbackOk && requestActiveNow &&
+        targetRawMps == prevTargetRawMps && targetRawMps == targetRampedMps &&
+        targetRawMps == prevTargetRampedMps && prevBrakeFilteredPercent == 0.0f;
     if (mode != prevMode) {
-      integral = 0.0f;
+      if (steadyForward && prevMode == SpeedPidMode::kNormal && mode == SpeedPidMode::kOverspeed) {
+        integral *= kOverspeedIntegralRetention;
+      } else if (!(steadyForward && prevMode == SpeedPidMode::kOverspeed && mode == SpeedPidMode::kNormal)) {
+        integral = 0.0f;
+      }
       pidPrevError = 0.0f;
       firstRun = true;
       derivativeFiltered = 0.0f;
@@ -877,6 +887,10 @@ bool speedPidCompute(float targetRawMps,
       overspeedBrakeRawPercent = clampf(brakeLinear, 0.0f, config.overspeedBrakeMaxPercent);
       if (overspeedBrakeRawPercent < config.overspeedBrakeDeadbandPercent) {
         overspeedBrakeRawPercent = 0.0f;
+      }
+      if (!steadyForward || brakeLinear >= config.overspeedBrakeDeadbandPercent ||
+          overspeedHoldRemainingSec <= 0.0f) {
+        integral = 0.0f;
       }
       throttleRawPercent = 0.0f;
       throttleBasePercent = 0.0f;
