@@ -376,3 +376,5 @@ La consulta no dispara movimiento ni cambia el control. Para validación en
 placa comprobar pila y tiempos de ciclo, RC, failsafe y continuidad de UART.
 Comparar con GPS sincronizado en recta, desaceleración, giro y reversa antes
 de considerar cualquier cambio en la realimentación.
+
+[Resultados de regulación continua y calibración de campo del 26/12/2026](docs/REGULACION_CONTINUA_2026-12-26.md)
