@@ -62,10 +62,22 @@ def authenticate(ip, password):
     probe(ip)
 
 
-def check_network():
-    def route(target):
-        return json.loads(subprocess.check_output(["ip", "-j", "route", "get", target]))[0]
+def route(target):
+    return json.loads(subprocess.check_output(["ip", "-j", "route", "get", target]))[0]
 
+
+def verify_disconnect():
+    # NetworkManager can acknowledge deletion before the kernel drops the AP route.
+    # Only retry the route lookup, never the OTA transaction.
+    for _ in range(20):
+        if route(AP)["dev"] == ETH:
+            break
+        time.sleep(.25)
+    if check_network()["dev"] != ETH:
+        raise RuntimeError("Verificar la ruta tras desconectar")
+
+
+def check_network():
     if route("1.1.1.1")["dev"] != ETH:
         raise RuntimeError("Internet no sale por Ethernet")
     subprocess.run(["curl", "-fsS", "--max-time", "6", "-o", "/dev/null",
@@ -148,8 +160,7 @@ def remote():
             root("nmcli", "con", "delete", name)
         subprocess.run(["sudo", "-k", "-S", "-p", "", "systemctl", "stop", name + ".timer"],
                        input=data["sudo"] + "\n", text=True, stderr=subprocess.DEVNULL)
-        if check_network()["dev"] != ETH:
-            raise RuntimeError("Verificar la ruta tras desconectar")
+        verify_disconnect()
 
 
 if __name__ == "__main__":

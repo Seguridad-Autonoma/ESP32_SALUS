@@ -156,3 +156,21 @@ class TrialTest(unittest.TestCase):
             self.assertEqual(transfer.args[0][0], "ssh")
             msg = json.loads(transfer.kwargs["input"])
             self.assertEqual((msg["mode"], msg["preflight"]), ("trial-60", "preflight"))
+
+
+class DisconnectTest(unittest.TestCase):
+    def test_wait_only_for_route_after_profile_deletion(self):
+        wifi, eth = {"dev": remote.DEV}, {"dev": remote.ETH}
+        with patch.object(remote, "route", side_effect=[wifi, wifi, eth]), \
+                patch.object(remote, "check_network", return_value=eth) as check, \
+                patch.object(remote.time, "sleep") as sleep:
+            remote.verify_disconnect()
+            self.assertEqual(sleep.call_count, 2)
+            check.assert_called_once()
+
+    def test_persistent_wrong_route_still_fails(self):
+        wifi = {"dev": remote.DEV}
+        with patch.object(remote, "route", return_value=wifi), \
+                patch.object(remote, "check_network", return_value=wifi), \
+                patch.object(remote.time, "sleep"), self.assertRaises(RuntimeError):
+            remote.verify_disconnect()
