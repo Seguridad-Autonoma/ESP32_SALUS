@@ -564,7 +564,10 @@ de errores. En reposo se espacia a 2 s. Sin retransmisión ni confirmación.
 El mínimo representable de los valores con signo indica dato no disponible.
 Las magnitudes solo caracterizan el PID cuando ese controlador está activo.
 El registro de la ISR conserva máscara y marca del último rechazo y contadores,
-sin modificar el criterio del filtro. 000 y 111 tienen prioridad sobre repetición.
+con 000 y 111 prioritarios sobre repetición. El contador de saltos incluye
+secuencias inválidas y períodos inferiores a 500 µs. Un rechazo no renueva la
+velocidad ni su vigencia. Tras un salto, el primer flanco válido sirve de
+referencia y el siguiente mide el nuevo período. No cambia la trama.
 Un salto puede corresponder al retorno desde un estado inválido. No atribuir un
 fallo a un pin con esta evidencia. Interpretar el último rechazo solo con un
 incremento reciente de contador. No se reconstruyen todos los flancos de una ráfaga.

@@ -24,7 +24,10 @@ uint32_t clockUs = 0;
 uint32_t micros() {return clockUs;}
 #include "hall_speed.cpp"
 """
-code += definition((ROOT / 'src/pi_comms.cpp').read_text(), 'uint8_t crc8_maxim(')
+comms = (ROOT / 'src/pi_comms.cpp').read_text()
+code += definition(comms, 'uint8_t crc8_maxim(')
+code += '\nconstexpr uint16_t kSpeedTelemetryNotAvailable = 0xffff;\n'
+code += definition(comms, 'uint16_t encodeSpeedTelemetryFromHall(')
 code += r"""
 struct Hall {
     uint32_t transitionsInvalidState=3, transitionsInvalidJump=2, transitionsOk=17;
@@ -101,6 +104,49 @@ int main(){
     assert(!w.span(n));
     hallSpeedResetStats();
     assert(hallSpeedGetSnapshot(h0,&w) && !w.span(n));
+    // First edge is an anchor, including at micros() == 0.
+    g_hallMask=1;
+    clockUs=UINT32_MAX;
+    tick(5,1);
+    assert(!h0.hasTransition);
+    tick(4,4000);
+    assert(h0.transitionPeriodUs==4000 && encodeSpeedTelemetryFromHall(h0,true)==147);
+    const auto accepted=h0.lastTransitionUs;
+    tick(6,12);
+    tick(4,12);
+    assert(h0.transitionsInvalidJump==2 && h0.transitionsOk==1);
+    assert(h0.lastTransitionUs==accepted && h0.transitionAgeUs==24);
+    assert(h0.direction==HallDirection::kForward && !w.span(n));
+    assert(encodeSpeedTelemetryFromHall(h0,true)==147);
+    tick(6,3976);
+    assert(h0.transitionsOk==1 && h0.transitionAgeUs==4000 && !w.span(n));
+    tick(2,1413);
+    assert(h0.transitionsOk==2 && h0.transitionPeriodUs==1413);
+    assert(w.span(n)==1413 && n==1 && encodeSpeedTelemetryFromHall(h0,true)==417);
+    // Never combine a rejected 499 us with the next 500 us to publish 999 us.
+    tick(3,499);
+    tick(1,500);
+    assert(h0.transitionPeriodUs==1413 && h0.transitionAgeUs==999);
+    tick(5,500);
+    assert(h0.transitionPeriodUs==500 && h0.transitionsOk==3);
+    tick(1,3000);
+    assert(h0.direction==HallDirection::kReverse && encodeSpeedTelemetryFromHall(h0,true)==196);
+    for(int i=0;i<50000;++i) tick(i%2 ? 1 : 5,12);
+    assert(h0.transitionAgeUs==600000 && h0.transitionsOk==4 && !w.span(n));
+    assert(!h0.speedMps && h0.transitionsInvalidJump==50003);
+    tick(3,3000);
+    assert(!h0.speedMps && h0.transitionAgeUs==603000);
+    tick(2,3000);
+    assert(h0.transitionPeriodUs==3000 && h0.direction==HallDirection::kReverse);
+    // A measurement at zero after rollover must also expire.
+    hallSpeedResetStats();
+    clockUs=UINT32_MAX-500;
+    tick(3,1);
+    tick(1,500);
+    assert(h0.lastTransitionUs==0 && h0.hasTransition && h0.transitionPeriodUs==500);
+    clockUs+=500001;
+    assert(hallSpeedGetSnapshot(h0,&w) && !h0.speedMps);
+    hallSpeedResetStats();
     HallShadow filter;
     HallObservation r{};
     r.intervals=6; r.candidate=1.f;
@@ -124,12 +170,12 @@ int main(){
     g_config.activeLow=false;
     g_hallMask=1;
     for (uint8_t v: {5,4,4,0,7,1,6}) {
-        clockUs+=100; setPins(v);
+        clockUs+=500; setPins(v);
         onHallSensorChange();
     }
     assert(g_detail.zero==1 && g_detail.seven==1 && g_detail.repeated==1);
     assert(g_transitionsInvalidState==3 && g_transitionsInvalidJump==2);
-    assert(g_transitionsOk==1 && g_transitionPeriodUs==100 && g_detail.edge==14);
+    assert(g_transitionsOk==1 && g_transitionPeriodUs==500 && g_detail.edge==14);
     Hall h;
     h.detail=g_detail;
     Drive d;
