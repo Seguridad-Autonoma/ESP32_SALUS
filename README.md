@@ -1,21 +1,32 @@
 # ESP32 SALUS - Mapa de tareas FreeRTOS
 
-Firmware para ESP32 centrado en el control de direccion de un quad con sensor magnetico AS5600. El proyecto combina OTA+Telnet, un lazo PID, control de acelerador LEDC y servos de freno. Este documento detalla la organizacion de las tareas FreeRTOS, sus prioridades, cadencias y condiciones de activacion.
+La ESP32 controla dirección, tracción y frenos. En producción la Jetson
+mantiene la UART, el WiFi arranca apagado y Telnet está deshabilitado.
+El firmware abre el AP de mantenimiento por UART para recibir una actualización OTA.
 
-Nota operacional: la UI web de Telnet fue removida del repositorio para reducir complejidad y evitar cargas de sondeo/streaming desde host. El control y diagnóstico host se realiza por CLI Telnet y scripts HIL en `tools/tests`.
+## Actualizar desde la Jetson
 
-## Probar una versión
+Seguí [la guía de actualización normal](OTA_TELNET.md#actualización-normal-con-wifi-bajo-demanda).
+La revisión de partida se comprueba con `ros2 run salus_control ota_window probe`
+en el entorno ROS de la Jetson. El ejemplo usa la revisión instalada el 27/12/2026.
+Reemplazala por el valor observado antes de cada actualización.
 
-- Para compilar sin cargar, usá `pio run -e esp32dev` para USB o elegí
-  `esp32dev-ota-ap` o `esp32dev-ota-sta` según la conexión.
-- Para reflashear por la Jetson en modo AP, seguí [el procedimiento OTA](OTA_TELNET.md).
-  El comando `python3 tools/jetson_ota.py flash` compila el commit local.
-  Requiere árbol limpio y que HEAD incluya `origin/main`. No exige push ni PR.
-- El pedido explícito de reflasheo OTA basta como autorización. El comando
-  `flash` escribe y reinicia sin otra confirmación. Antes de ejecutarlo,
-  inmovilizá el robot, aislá la tracción y tené el E-stop accesible.
-  Comprobá el arranque y la versión. Las pruebas de movimiento requieren
-  autorización aparte y las verificaciones de banco indicadas en la guía.
+```bash
+git fetch origin main
+python3 tools/jetson_ota.py build-uart
+python3 tools/jetson_ota.py update --current 2324159a
+```
+
+`build-uart` solo compila. `update` escribe y reinicia la placa. Requiere
+autorización del operador, árbol limpio, HEAD actualizado, robot inmovilizado,
+parada remota mantenida, tracción aislada, alimentación estable y E-stop accesible.
+Comprobar la recuperación y las condiciones de la guía antes de instalar.
+La imagen se confirma automáticamente si recupera el acceso OTA y supera
+los controles de salud. Las pruebas de movimiento se autorizan aparte.
+
+Los ejemplos de Telnet, STA, AP permanente y carga directa de PlatformIO
+que siguen describen perfiles antiguos. El comando `flash` compila el
+perfil histórico y no corresponde a la instalación UART de producción.
 
 Cambio de cableado (2026-08-26): FWD/REV usa ahora `GPIO32`, con `HIGH=FWD` y
 `LOW=REV` tras corregir la polaridad indicada por el operador. `GPIO4` queda sin uso: su transistor fue
@@ -31,7 +42,7 @@ reversa. La validación física y la carga del firmware están pendientes.
 
 ## Flujo de arranque (src/main.cpp)
 
-1. `setup()` inicializa WiFi/Telnet/OTA, configura PID/sensores y luego levanta las tareas, incluyendo UART con Raspberry Pi (`piCommsInit` + `taskPiCommsRx/Tx`).
+1. `setup()` configura el control, sensores, tareas y UART con la Jetson. El perfil `esp32dev-ota-uart` inicia el supervisor con la radio apagada.
 2. Se configuran los limites del controlador PID (`PidController::setTunings`, `setOutputLimits`, `setIntegralLimits`, `reset`).
 3. Se configura la entrada RC PPM en GPIO16 y se habilita el lector RMT que captura el frame completo del receptor.
 4. Se crean las tareas FreeRTOS usando `startTaskPinned` (`src/freertos_utils.cpp`), pasando los `*_TaskConfig` con parametros de periodo, logging y auto-inicializacion de hardware.
@@ -42,7 +53,7 @@ reversa. La validación física y la carga del firmware están pendientes.
 
 Al soltar la reversa, se inhibe el acelerador y se aplica el freno antes de volver a avance. El GPIO32 mantiene el relé en reversa hasta observar un segundo sin actividad Hall con un estado Hall válido. Si falta esa confirmación, conserva el freno y el relé en reversa. Después de conmutar, se mantiene el retardo existente antes de permitir aceleración.
 
-## Configuracion WiFi/OTA (platformio.ini)
+## Perfiles antiguos de WiFi y OTA (platformio.ini)
 
 - El firmware usa build flags para credenciales y parametros de red:
   - `WIFI_STA_SSID`, `WIFI_STA_PASS`
@@ -80,7 +91,7 @@ Troubleshooting OTA rapido:
 
 | Tarea                     | Archivo/funcion          | Stack (bytes ~KB) | Prio | Nucleo | Cadencia / disparador                       | Habilitacion por defecto | Comentario principal |
 |---------------------------|--------------------------|----------------------|------|--------|---------------------------------------------|--------------------------|----------------------|
-| `taskOtaTelnet`          | `src/ota_telnet.cpp`     | 8192 (~8 KB)         | 3    | 0      | 20 ms periodica (`vTaskDelayUntil`)         | Siempre                  | Ejecuta `ArduinoOTA.handle()` y heartbeat Telnet cada 5 s si se habilita. |
+| `taskOtaTelnet`          | `src/ota_telnet.cpp`     | 8192 (~8 KB)         | 3    | 0      | 20 ms periodica (`vTaskDelayUntil`)         | Siempre                  | En producción `src/ota_window.cpp` gestiona el AP temporal sin Telnet. En perfiles antiguos atiende OTA y Telnet. |
 | `taskRcSampler`          | `src/fs_ia6.cpp`         | 2048 (~2 KB)         | 4    | 1      | Notificacin RMT (timeout 10 ms)            | Siempre                  | Usa RMT para decodificar PPM en GPIO16, actualiza `RcSharedState` y despierta consumidores. |
 | `taskPidControl`         | `src/pid.cpp`            | 4096 (~4 KB)         | 4    | 0      | Notificacin RC (timeout 30 ms)             | `debug::kEnablePidTask` (true) | Cierra el lazo PID, incluye estado de calibracion y protege limites via finales de carrera. |
 | `taskQuadDriveControl`   | `src/quad_functions.cpp` | 4096 (~4 KB)         | 4    | 1      | Notificacin RC (timeout 30 ms)             | `debug::kEnableDriveTask` (true) | Lazo de velocidad (m/s) con Hall, actualiza LEDC y mezcla freno Pi/overspeed. |
@@ -136,11 +147,11 @@ El PID lee ANGLE en una petición de dos bytes. El monitor auxiliar se retiró p
 - Disparo: espera notificaciones RC con `ulTaskNotifyTake` (timeout 30 ms) y utiliza `esp_timer_get_time` para medir la duracion de cada ciclo.
 - Flujo: selecciona fuente de setpoint para `speed_pid` segun prioridad:
   - Pi fresca + `DRIVE_EN=1`: `speed_cmd_u16` (`m/s x100`) + `REV_REQ` -> objetivo firmado (`m/s`).
-  - si Pi no esta fresca y RC esta fresco: `rc_throttle` -> objetivo `m/s` lineal (`0..100%` -> `0..4.17 m/s`).
+  - con Pi pasiva o sin enlace, RC armado y demanda válida: `rc_throttle` -> objetivo `m/s` lineal (`0..100%` -> `0..4.17 m/s`).
 - En todos los casos ejecuta `speedPidCompute` con magnitud (`abs`) y resuelve el sentido con el relé (`FWD/REV`). Además de `NORMAL`, `OVERSPEED` y `FAILSAFE`, en avance puede usar `STALL_ASSIST` y `STALL_LOCKOUT` cuando el Hall queda stale bajo demanda.
 - Recuperación por estancamiento: tras las gracias Hall existentes, un candidato de estancamiento en avance entrega un único impulso limitado (`90 %`, `1200 ms` por defecto). Si Hall no vuelve, entra en `STALL_LOCKOUT` y corta tracción hasta soltar/reemitir la consigna o cambiar fuente/dirección. E-stop, freno y safety lock siempre tienen prioridad.
 - Overspeed: ante un exceso reduce potencia desde el primer ciclo. Ver [confirmación de excesos menores en avance Pi, freno y retención](SPID_ACCEL_PID.md#overspeed).
-- Arbitraje de freno: con Pi fresca aplica `max(brake_u8_pi, brake_overspeed_auto)`; en RC aplica `max(brake_rc_manual, brake_overspeed_auto)`; con `ESTOP` fuerza `100%`.
+- Arbitraje de freno: con Pi fresca aplica `max(brake_u8_pi, brake_overspeed_auto)`; en RC aplica `max(brake_rc_manual, brake_overspeed_auto)`; con `ESTOP` fuerza `100%`. Al arrancar o caducar UART mantiene freno completo hasta recibir neutro o una demanda RC autorizada sin enlace. Ver [condiciones de recuperación](COMMS.md#6-failsafe-de-enlace).
 - Datos viejos: si el snapshot supera 50 ms sin actualizar, fuerza 0 como entrada y cada 500 ms emite `[DRIVE] sin datos frescos` cuando el logging esta habilitado.
 - Logging: combina en un solo mensaje `[DRIVE]` los cambios de RC filtrado, duty y angulo de freno, reduciendo el ruido en Telnet.
 - Instrumentacion: reporta `dt` fuera de objetivo y ciclos >4 ms con cooldown de 1 s para detectar latencias anormales.

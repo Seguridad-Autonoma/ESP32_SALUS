@@ -118,14 +118,14 @@ Cada 10 ms envía frame `[0x55 ... crc]` con:
 Un frame de Pi es fresco si edad `<= 120 ms`.
 
 - Con Pi fresca y `ESTOP=1`: throttle inhibido + freno `100%`.
-- Con Pi fresca y `DRIVE_EN=1`: setpoint PI firmado vía `speed_cmd_u16 + REV_REQ`, clamp asimétrico `[-rev.max, +spid.max]` (default `rev.max=1.35 m/s`).
+- Con Pi fresca tras recibir neutro y `DRIVE_EN=1`: setpoint PI firmado vía `speed_cmd_u16 + REV_REQ`, clamp asimétrico `[-rev.max, +spid.max]` (default `rev.max=1.35 m/s`).
 - `HAZARD=1` sigue decodificándose en el snapshot, sin efecto físico: la baliza está deshabilitada. GPIO32 se usa exclusivamente para FWD/REV (`HIGH=FWD`, `LOW=REV`); GPIO4 queda sin uso.
 - Si el pedido REV queda clamped y persiste error positivo, se aplica anti-windup reforzado (`iunwind` escalado) para descargar integrador más rápido.
 - Dirección automática: `target< -0.05 m/s => REV`; sin solicitud efectiva (`target=0`, `DRIVE_EN=0` o stale) => `FWD`.
 - Si falla feedback Hall en speed PID: modo failsafe (`throttle=0`).
 - Freno aplicado:
-  - Pi fresca: `max(brake_u8_pi, brake_overspeed_auto)`
-  - Pi no fresca: `max(brake_rc_manual, brake_overspeed_auto)`
+  - Pi con autoridad y enlace habilitado: `max(brake_u8_pi, brake_overspeed_auto)`
+  - RC con autoridad: `max(brake_rc_manual, brake_overspeed_auto)`. La retención de §6 tiene prioridad.
 
 ### 5.2 Dirección (`taskPidControl`)
 
@@ -134,7 +134,26 @@ Un frame de Pi es fresco si edad `<= 120 ms`.
 
 ## 6. Failsafe de enlace
 
-Al perder frescura de trama Pi, el firmware deja de usar comandos Pi y vuelve a ruta RC/local según la lógica de `taskQuadDriveControl` y `taskPidControl`.
+Desde la inicialización de los servos, Drive mantiene el freno al 100 % y el
+acelerador al mínimo hasta observar una trama de control v2 fresca en neutro.
+Exige `ESTOP=0`, `DRIVE_EN=0`, velocidad pedida 0, `REV_REQ=0` y freno 0.
+Es la consigna habitual de reposo de la Jetson, incluso en `auto_timeout`.
+No hace falta una misión. Diagnósticos y tramas rechazadas no renuevan el enlace.
+
+La misma retención vuelve al superar 120 ms sin control válido, en el primer
+ciclo Drive que lo detecte. También se comprueba el intervalo entre las
+tramas observadas por Drive. Una consigna de marcha sin neutro previo queda
+bloqueada. La retención indica `FAILSAFE_ACTIVE`, sin inventar una parada
+remota. Un ESTOP recibido continúa bloqueando RC hasta recibir neutro.
+El bloqueo de dirección y las protecciones OTA siguen teniendo prioridad.
+
+Sin UART y sin ESTOP aceptado, el RC independiente requiere armado en neutro
+durante 300 ms y aceleración vigente, tanto cruda como filtrada. Al centrar
+el stick o perder RC vuelve el freno completo. Con UART pasiva en neutro
+se conserva el arbitraje RC normal. La selección de dirección no cambia.
+
+La telemetría informa órdenes. Hay que medir aparte el intervalo sin PWM
+anterior a la inicialización y la respuesta mecánica de ambos servos.
 
 ## 7. CRC
 

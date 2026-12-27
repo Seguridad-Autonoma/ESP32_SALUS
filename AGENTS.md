@@ -24,6 +24,11 @@ Aplicar [las condiciones de mantenimiento](OTA_TELNET.md) con la información
 vigente de la sesión. Consultar solo si falta un dato de seguridad o cambió
 el equipo o su estado físico.
 
+Para producción con WiFi bajo demanda usar `esp32dev-ota-uart` y
+`python3 tools/jetson_ota.py update --current REVISION`. Consultar la revisión
+por UART con `ros2 run salus_control ota_window probe`. Reservar `flash` para
+el perfil histórico con AP permanente. Ver [la guía](OTA_TELNET.md#actualización-normal-con-wifi-bajo-demanda).
+
 Compilar solo el entorno elegido. El flujo OTA por Jetson ya compila.
 Para OTA usar un commit local con árbol limpio y base actualizada, sin exigir
 push ni PR. Revisar el impacto en

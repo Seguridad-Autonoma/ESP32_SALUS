@@ -45,13 +45,26 @@ def revision(project):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["probe", "auth", "connect", "build", "flash", "trial-60", "install-uart"], nargs="?", default="probe",
-                        help="flash, trial-60 e install-uart escriben y reinician la placa")
+    parser.add_argument("mode", choices=["probe", "auth", "connect", "build", "flash", "trial-60", "install-uart", "build-uart", "update"], nargs="?", default="probe",
+                        help="update, flash, trial-60 e install-uart escriben y reinician la placa")
     parser.add_argument("--backup", type=Path, help="respaldo local obligatorio para trial-60 e install-uart")
+    parser.add_argument("--current", help="revisión UART instalada antes de update")
+    parser.add_argument("--project", type=Path, help="worktree limpio para build-uart o update")
+    parser.add_argument("--sha256", help="exigir el binario UART ya ensayado")
     args = parser.parse_args()
+    managed = args.mode in ("build-uart", "update")
+    if not managed and (args.project or args.sha256):
+        parser.error("--project y --sha256 requieren build-uart o update")
+    if args.mode == "update":
+        if not re.fullmatch("[0-9a-f]{8}", args.current or ""):
+            parser.error("update requiere --current con ocho dígitos hexadecimales")
+    elif args.current:
+        parser.error("--current solo se aplica a update")
     if (args.mode in ("trial-60", "install-uart")) != bool(args.backup):
         parser.error("--backup se requiere con trial-60 e install-uart")
     project = Path(__file__).resolve().parents[1]
+    if args.project:
+        project = args.project.resolve()
     ini = (project / "platformio.ini").read_text()
 
     def setting(key):
@@ -60,7 +73,7 @@ def main():
     data = dict(mode=args.mode, wifi=setting("WIFI_AP_PASS"))
     if args.mode == "auth":
         data["auth"] = setting("OTA_PASSWORD")
-    if args.mode in ("flash", "build", "trial-60", "install-uart"):
+    if managed or args.mode in ("flash", "build", "trial-60", "install-uart"):
         try:
             commit = revision(project)
         except RuntimeError as exc:
@@ -76,15 +89,31 @@ def main():
             print(args.mode, "firmware", target, flush=True)
         else:
             pio = shutil.which("pio") or str(Path.home() / ".platformio/penv/bin/pio")
-            subprocess.run([pio, "run", "-e", "esp32dev-ota-ap"], cwd=project, check=True)
-            image = (project / ".pio/build/esp32dev-ota-ap/firmware.bin").read_bytes()
+            profile = "esp32dev-ota-uart" if managed else "esp32dev-ota-ap"
+            if managed:
+                subprocess.run(["git", "merge-base", "--is-ancestor", RELEASE_REVISION, commit],
+                               cwd=project, check=True)
+            subprocess.run([pio, "run", "-e", profile], cwd=project, check=True)
+            output = project / ".pio/build" / profile
+            if managed:
+                subprocess.run([sys.executable, str(Path(__file__).with_name("check_ota_layout.py")),
+                                str(output / "bootloader.bin"), str(output / "partitions.bin")],
+                               check=True)
+            image = (output / "firmware.bin").read_bytes()
         if revision(project) != commit or len(image) > 0x140000 or not image.startswith(b"\xe9"):
             parser.error("Imagen ESP32 inválida")
         core = Path(os.getenv("PLATFORMIO_CORE_DIR", "~/.platformio")).expanduser()
         tool = core / "packages/framework-arduinoespressif32/tools/espota.py"
         digest = hashlib.sha256(image).hexdigest()
         print("Commit", commit, "bytes", len(image), "SHA-256", digest)
-        if args.mode == "build":
+        if args.sha256 is not None and digest != args.sha256:
+            parser.error("El binario no coincide con el SHA-256 ensayado")
+        if args.mode == "update":
+            if commit[:8] == args.current:
+                parser.error("La revisión de destino ya está instalada")
+            data.update(current=args.current, target=commit[:8],
+                        preflight=Path(__file__).with_name("ota_trial_check.py").read_text())
+        if args.mode in ("build", "build-uart"):
             return 0
         data.update(image=base64.b64encode(image).decode(), sha256=digest,
                     tool=tool.read_text(), auth=setting("OTA_PASSWORD"))

@@ -8,6 +8,53 @@ Ejecutar desde la raíz de `ESP32_SALUS`. Se necesita Python 3, el alias SSH
 de sudo por terminal y lee la clave del AP de `platformio.ini`. Los datos
 viajan por la entrada estándar de SSH. No pegar claves en comandos ni logs.
 
+## Actualización normal con WiFi bajo demanda
+
+En el perfil UART de producción usar `update`. El modo histórico `flash`
+compila otro perfil con radio permanente. `trial-60` e `install-uart` se
+reservan a la migración inicial con sus imágenes fijas.
+
+Mantener el robot inmovilizado, sin misión, tracción físicamente aislada,
+parada remota activa, E-stop accesible y alimentación estable. Verificar
+la recuperación antes de instalar. El ejemplo toma 2324159a como origen.
+Sustituirlo por la revisión real que entrega la operación UART 11.
+
+```bash
+git fetch origin main
+python3 tools/jetson_ota.py build-uart
+python3 tools/jetson_ota.py update --current 2324159a
+```
+
+Ambos comandos compilan `esp32dev-ota-uart` desde un árbol limpio que
+incluye main y el soporte de OTA por UART. Admiten `--project RUTA` para
+otro worktree de firmware y `--sha256 HASH` para exigir los mismos bytes que
+en el ensayo. Conservar el binario validado y su hash fuera de .pio.
+La comprobación del bootloader y la tabla compara los archivos compilados.
+No lee la flash física.
+
+En la Jetson se requiere el controlador con `SALUS_OTA_FIRMWARE_REVISION=managed`.
+Al habilitar este modo por primera vez registrar la revisión validada en
+`/ros2_ws/state/control/ota-revisions` dentro del contenedor, ocho dígitos
+hexadecimales en minúscula y LF. En cada instalación el cliente comprueba la
+revisión, el AP apagado, la parada persistente, el freno, la velocidad y la
+ausencia de misión. Escribe atómicamente el par origen y destino en el
+estado persistente para que ambas versiones mantengan acceso a la radio.
+El servicio conserva la propiedad exclusiva de UART.
+
+La Jetson abre el AP, autentica OTA, vuelve a verificar el reposo y envía
+una sola imagen. Tras el reinicio comprueba la revisión nueva, abre el AP
+por UART, autentica sin transferir otra imagen y ordena el cierre. El
+supervisor confirma la imagen tras cinco segundos de salud continua. El
+límite de 60 s solo opera mientras la imagen sigue pendiente. Si falla
+esta validación, el supervisor intenta volver a la imagen previa.
+Una vez confirmada, los reinicios ordinarios no activan ese retorno.
+
+Ante un error comprobar qué firmware responde y si sigue pendiente.
+Un fallo del cliente después de confirmar no implica reversión. No repetir
+una transferencia a ciegas. Confirmar AP apagado, UART, freno y tracción
+antes de habilitar movimiento. Se preservan los controles de mantenimiento
+y recuperación de la guía de campo.
+
 ### Conectarse durante 60 segundos
 
 ```bash
@@ -69,7 +116,9 @@ El 17/12/2026 la ESP32 aceptó la credencial y volvió a responder AUTH tras
 la prueba. El perfil temporal fue eliminado. No se probó escritura, reinicio
 ni recuperación física.
 
-### Flasheo real, solo durante mantenimiento autorizado
+### Flasheo histórico con AP permanente, solo durante mantenimiento autorizado
+
+Para el robot con WiFi bajo demanda usar [update](#actualización-normal-con-wifi-bajo-demanda).
 
 Leer primero la sección de recuperación al final. Mantener parada remota UART activa,
 tracción deshabilitada y velocidad solicitada cero durante el nuevo arranque.
@@ -601,8 +650,9 @@ recuperación de comunicaciones. No realizar un ensayo destructivo en el Rover.
 Referencia https://docs.espressif.com/projects/esp-idf/en/v4.4.8/esp32/api-reference/system/ota.html
 
 La parada UART integrada en ad03e5a conserva la orden aceptada al perder datos,
-bloquea RC y overrides de tracción y pide 100 % de freno. Una trama fresca
-sin estop la libera. El latch reside en RAM y se pierde al reiniciar.
+bloquea RC y overrides de tracción y pide 100 % de freno. El [neutro UART](COMMS.md#6-failsafe-de-enlace)
+la libera. El latch reside en RAM. Tras reiniciar se espera neutro con freno
+completo, sin atribuir el bloqueo a una orden remota.
 Nunca depender de esa orden durante OTA. No reanudar la marcha automáticamente.
 Prueba local del latch sin hardware con
 `c++ -Iinclude tools/tests/uart_estop_latch.cpp -o /tmp/salus-latch && /tmp/salus-latch`.
