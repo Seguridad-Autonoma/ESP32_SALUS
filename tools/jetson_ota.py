@@ -17,15 +17,18 @@ import sys
 # under a different Git revision and never send the backup to the updater.
 TRIAL_REVISION = "74f5e235a8e018854654c51958b16fa3b2188c07"
 TRIAL_SHA256 = "ed4bc7f520472ca98d862db8fcbab34056159fcef9309e010644ea86f5ad4333"
+RELEASE_REVISION = "f1cad3130108443fb3b3cae9f0f4527b5e6a77ce"
+RELEASE_SHA256 = "9200996905986b9e75e679defb78129820e695a18df4d4d3d612f5d69307ebab"
 BACKUP_SHA256 = "8952abb21e8dc2af48f1450ec5f9fea65581fe62008eb2ce109f11ec9fe16240"
 
 
-def trial_image(project, backup):
+def trial_image(project, backup, release=False):
     if not backup or hashlib.sha256(backup.read_bytes()).hexdigest() != BACKUP_SHA256:
         raise RuntimeError("Se requiere el respaldo verificado de bdb10b82")
-    image = (project / ".pio/build/esp32dev-ota-ap-uart/firmware.bin").read_bytes()
-    if hashlib.sha256(image).hexdigest() != TRIAL_SHA256:
-        raise RuntimeError("La imagen de ensayo no coincide con el binario de QEMU")
+    profile = "esp32dev-ota-uart" if release else "esp32dev-ota-ap-uart"
+    image = (project / ".pio/build" / profile / "firmware.bin").read_bytes()
+    if hashlib.sha256(image).hexdigest() != (RELEASE_SHA256 if release else TRIAL_SHA256):
+        raise RuntimeError("La imagen no coincide con el binario de QEMU")
     return image
 
 
@@ -42,12 +45,12 @@ def revision(project):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["probe", "auth", "connect", "build", "flash", "trial-60"], nargs="?", default="probe",
-                        help="flash y trial-60 escriben y reinician la placa")
-    parser.add_argument("--backup", type=Path, help="respaldo local obligatorio para trial-60")
+    parser.add_argument("mode", choices=["probe", "auth", "connect", "build", "flash", "trial-60", "install-uart"], nargs="?", default="probe",
+                        help="flash, trial-60 e install-uart escriben y reinician la placa")
+    parser.add_argument("--backup", type=Path, help="respaldo local obligatorio para trial-60 e install-uart")
     args = parser.parse_args()
-    if (args.mode == "trial-60") != bool(args.backup):
-        parser.error("--backup se requiere exclusivamente con trial-60")
+    if (args.mode in ("trial-60", "install-uart")) != bool(args.backup):
+        parser.error("--backup se requiere con trial-60 e install-uart")
     project = Path(__file__).resolve().parents[1]
     ini = (project / "platformio.ini").read_text()
 
@@ -57,17 +60,20 @@ def main():
     data = dict(mode=args.mode, wifi=setting("WIFI_AP_PASS"))
     if args.mode == "auth":
         data["auth"] = setting("OTA_PASSWORD")
-    if args.mode in ("flash", "build", "trial-60"):
+    if args.mode in ("flash", "build", "trial-60", "install-uart"):
         try:
             commit = revision(project)
         except RuntimeError as exc:
             parser.error(str(exc))
-        if args.mode == "trial-60":
-            subprocess.run(["git", "merge-base", "--is-ancestor", TRIAL_REVISION, commit],
+        if args.mode in ("trial-60", "install-uart"):
+            release = args.mode == "install-uart"
+            target = RELEASE_REVISION if release else TRIAL_REVISION
+            subprocess.run(["git", "merge-base", "--is-ancestor", target, commit],
                            cwd=project, check=True)
-            image = trial_image(project, args.backup)
+            image = trial_image(project, args.backup, release)
+            data["target"] = target[:8]
             data["preflight"] = Path(__file__).with_name("ota_trial_check.py").read_text()
-            print("Ensayo de retorno de 60 s, firmware", TRIAL_REVISION, flush=True)
+            print(args.mode, "firmware", target, flush=True)
         else:
             pio = shutil.which("pio") or str(Path.home() / ".platformio/penv/bin/pio")
             subprocess.run([pio, "run", "-e", "esp32dev-ota-ap"], cwd=project, check=True)

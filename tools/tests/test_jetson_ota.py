@@ -174,3 +174,41 @@ class DisconnectTest(unittest.TestCase):
                 patch.object(remote, "check_network", return_value=wifi), \
                 patch.object(remote.time, "sleep"), self.assertRaises(RuntimeError):
             remote.verify_disconnect()
+
+
+class InstallTest(unittest.TestCase):
+    def test_failed_auth_cannot_confirm_or_reflash(self):
+        data = dict(mode='install-uart', target='fake', wifi='dummy', sudo='dummy', auth='dummy', image='test')
+        for fail in (True, False):
+            events = []
+
+            def session(d):
+                events.append(d['mode'])
+                if d['mode'] == 'auth':
+                    self.assertNotIn('image', d)
+                    if fail:
+                        raise TimeoutError()
+
+            with patch.object(remote.json, 'load', return_value=data), patch.object(
+                    remote, 'session', session), patch.object(remote.time, 'sleep'), patch.object(
+                    remote, 'controller', side_effect=lambda d, a: events.append(a)):
+                if fail:
+                    with self.assertRaises(TimeoutError):
+                        remote.remote()
+                else:
+                    remote.remote()
+                self.assertEqual(events, ['install-uart', 'open', 'auth'] +
+                                 ([] if fail else ['close', 'verified']))
+
+    def test_only_release_digest(self):
+        from pathlib import Path
+        import hashlib
+        with patch.object(jetson_ota, 'BACKUP_SHA256', hashlib.sha256(b'known').hexdigest()), \
+                patch.object(jetson_ota, 'RELEASE_SHA256', hashlib.sha256(b'new').hexdigest()):
+            for image in (b'wrong', b'new'):
+                with patch('pathlib.Path.read_bytes', side_effect=[b'known', image]):
+                    if image == b'new':
+                        self.assertEqual(jetson_ota.trial_image(Path('.'), Path('old'), True), image)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            jetson_ota.trial_image(Path('.'), Path('old'), True)

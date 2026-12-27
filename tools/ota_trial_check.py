@@ -1,6 +1,7 @@
-"""Read-only ROS preflight on the Jetson. Do not open the serial device."""
+"""ROS preflight and guarded post-install UART handshake. Do not open the serial device."""
 from pathlib import Path
 import time
+import sys
 
 
 def require_idle(drive, nav, now):
@@ -12,6 +13,37 @@ def require_idle(drive, nav, now):
         raise RuntimeError("No se confirmó la parada mantenida en la ESP32")
     if any(m.goal_active or m.manual_enabled for _, m in nav):
         raise RuntimeError("Objetivo o control manual activo")
+
+
+def validate_radio(request, action, expected):
+    from salus_control.ota_window import exchange
+
+    def guarded(op, payload=b""):
+        result = request(op, payload)
+        if op == 11 and result != expected:
+            raise RuntimeError("Revisión UART inesperada")
+        return result
+
+    status = exchange(guarded, "status")
+    print("UART", expected.decode(), action, list(status[:4]))
+    if action == "verified":
+        if status[1] or status[3]:
+            raise RuntimeError("Sin confirmación o AP abierto")
+        return
+    if status[3] != 1:
+        raise RuntimeError("Sin validación pendiente")
+    if action == "open" and status[1] == 0:
+        reply = exchange(guarded, "open")
+        if reply[1] == 2 and reply[3] == 1:
+            print("UART_AP_READY pending")
+            return
+    if action == "close" and status[1] == 2 and any(status[4:]):
+        # Explicit close after Jetson auth starts the local five-second check.
+        reply = guarded(34, status[4:])
+        if len(reply) == 8 and reply[:2] == bytes((0, 3)) and reply[3] == 1:
+            print("UART_CLOSE_OK pending")
+            return
+    raise RuntimeError("Estado de mantenimiento inesperado")
 
 
 def main():
@@ -43,12 +75,15 @@ def main():
             if (not state or not state.ok or state.active or getattr(state, "paused", False)
                     or state.return_home_requested or state.return_home_active):
                 raise RuntimeError("Misión sin verificar o en curso")
-        if observer.request(11) != b"bdb10b82":
+        action, expected = sys.argv[1:] if len(sys.argv) > 1 else ("check", "bdb10b82")
+        if observer.request(11) != expected.encode():
             raise RuntimeError("Firmware de partida inesperado")
         require_idle(drive, nav, time.monotonic())
         if Path("/ros2_ws/state/control/remote-stop.state").read_bytes() != b"stopped\n":
             raise RuntimeError("Sin parada remota persistente")
-        print("PREFLIGHT_OK bdb10b82, sin misión, parada mantenida, freno 100 %")
+        print("PREFLIGHT_OK", expected, "sin misión, parada mantenida, freno 100 %")
+        if action != "check":
+            validate_radio(observer.request, action, expected.encode())
     finally:
         node.destroy_node()
         rclpy.shutdown()

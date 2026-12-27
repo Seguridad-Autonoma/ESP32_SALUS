@@ -102,20 +102,25 @@ def upload(data, ip):
     print("espota informó éxito. Verificar reinicio, versión y telemetría antes de operar.")
 
 
+def controller(data, action="check"):
+    args = [] if action == "check" else [action, data["target"]]
+    subprocess.run(["docker", "exec", "-i", "salus-robot-real-runtime", "bash", "-ec",
+                    'source /opt/ros/humble/setup.bash; source /ros2_ws/install/setup.bash; '
+                    'python3 -Bu - "$@"', "ota", *args], text=True, input=data["preflight"],
+                   timeout=16, check=True)
+
+
 def transfer(data, ip):
-    if data["mode"] == "trial-60":
+    if data["mode"] in ("trial-60", "install-uart"):
         authenticate(ip, data["auth"])
-        subprocess.run(["docker", "exec", "-i", "salus-robot-real-runtime", "bash", "-ec",
-                        "source /opt/ros/humble/setup.bash; source /ros2_ws/install/setup.bash; "
-                        "python3 -Bu -"], text=True, input=data["preflight"], timeout=16, check=True)
+        controller(data)
     else:
         probe(ip)
         time.sleep(1)
     upload(data, ip)
 
 
-def remote():
-    data = json.load(sys.stdin)
+def session(data):
     mode = data["mode"]
     name = "salus-test-" + secrets.token_hex(6)
 
@@ -132,7 +137,7 @@ def remote():
          "ipv4.never-default", "yes", "ipv4.ignore-auto-dns", "yes",
          "ipv4.ignore-auto-routes", "yes", "ipv6.method", "disabled")
     try:
-        seconds = 600 if mode in ("flash", "trial-60") else 60
+        seconds = 600 if mode in ("flash", "trial-60", "install-uart") else 60
         root("systemd-run", "--unit=" + name, f"--on-active={seconds}s",
              "--timer-property=AccuracySec=1s", "/usr/bin/nmcli", "con", "delete", name)
         subprocess.run(["systemctl", "is-active", name + ".timer"], check=True)
@@ -147,7 +152,7 @@ def remote():
             probe(ip)
         elif mode == "auth":
             authenticate(ip, data["auth"])
-        elif mode in ("flash", "trial-60"):
+        elif mode in ("flash", "trial-60", "install-uart"):
             transfer(data, ip)
         elif mode == "connect":
             print("Conexión temporal disponible desde otra sesión SSH")
@@ -161,6 +166,21 @@ def remote():
         subprocess.run(["sudo", "-k", "-S", "-p", "", "systemctl", "stop", name + ".timer"],
                        input=data["sudo"] + "\n", text=True, stderr=subprocess.DEVNULL)
         verify_disconnect()
+
+
+def remote():
+    data = json.load(sys.stdin)
+    session(data)
+    if data["mode"] == "install-uart":
+        time.sleep(2)
+        controller(data, "open")
+        # New WiFi session, without a firmware payload. On failure do not
+        # issue the closing command. The independent supervisor rolls back.
+        session({key: data[key] for key in ("wifi", "sudo", "auth")} | {"mode": "auth"})
+        controller(data, "close")
+        time.sleep(6)
+        controller(data, "verified")
+        print("UART_OTA_VALIDATED", data["target"])
 
 
 if __name__ == "__main__":
