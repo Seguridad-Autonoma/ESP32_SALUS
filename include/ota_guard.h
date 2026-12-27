@@ -4,7 +4,7 @@
 
 namespace otaGuard {
 enum class Signal : uint8_t { Drive, Steering, Telemetry, Network, Count };
-enum class Mode : uint8_t { Normal, Trial, Recovery };
+enum class Mode : uint8_t { Normal, Trial, Recovery, Maintenance };
 extern std::atomic<Mode> mode;
 inline bool active() { return mode.load() != Mode::Normal; }
 inline bool recovering() { return mode.load() == Mode::Recovery; }

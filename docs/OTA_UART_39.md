@@ -1,0 +1,43 @@
+# #39 · Ventana OTA por UART — prototipo local
+
+**Solo compilación y pruebas sin hardware. No instalar en la unidad de patrulla.** El operador requiere conservar acceso remoto aun si falla la actualización. El prototipo todavía depende de UART, del servicio de mantenimiento, de la revisión esperada y de la disponibilidad del AP. Un primer arranque correcto no demuestra que se pueda cargar una segunda versión. El entorno experimental `esp32dev-ota-ap-uart` rechaza la carga de PlatformIO. La herramienta habitual de la Jetson sigue seleccionando `esp32dev-ota-ap`. No publicar el binario experimental como imagen instalable.
+
+## Línea base del 27/12/2026, 12:57:45 ART
+
+Medición pasiva de 121,017 s a través de ROS. Jetson en 96f1ae3, servicio y controlador activos, mismo arranque 2802402821 que la prueba F de bdb10b8. El firmware se identifica por continuidad con F. No se leyó la flash. Reposo, auto_timeout y velocidad medida cero. Sin solicitudes a Telnet ni acceso adicional al puerto.
+
+| Indicador | Antes |
+|---|---:|
+| Tramas de control ESP32 → Jetson | 12.111 (100,08 Hz) |
+| Tramas Jetson → ESP32 | 6.055 (50,03 Hz) |
+| Incrementos CRC / errores TX | 0 / 0 |
+| Descartes de sincronización | 864 bytes en 12 grupos de 72 |
+| Recepciones drive obsoletas | 0 de 1.210 |
+| Intervalo ROS de drive, mediana / p99 / máximo | 99,874 / 114,338 / 208,924 ms |
+| F4, muestras / huecos de secuencia | 60 / 0 |
+| Edad del ciclo en F4, mediana / máximo | 13,5 / 30 ms |
+| Ocupación media estimada ESP32 → Jetson | 8,18 % |
+
+La estimación usa 115200 baudios 8N1, 8 bytes por trama de control, 99 por F4, dos F3 de 43 bytes por segundo y los descartes. No mide picos. Los 72 bytes son compatibles con el formato de WiFiMulti con ocho dígitos de milisegundos. No se capturó el contenido. El máximo de ROS incluye transporte y planificación en Linux. No representa un período del PID. El firmware actual no publica consumo de CPU por núcleo, heap ni desfases de las tareas por este canal. Las cifras anteriores no demuestran mejora de CPU. Registro local en `artifacts/medicion-39/`, SHA-256 del JSONL `3ec4433761b5dc9232197e5e73aac54ed3970a03f58e88aa083b0fadf3dd2d37`.
+
+## Prototipo
+
+Solo en el perfil experimental, la inicialización de las tareas de control precede al trabajador de OTA. En arranque normal no se solicita WiFi y no se enlazan WiFiMulti ni el servidor Telnet. El trabajador espera sin atender la red. La prueba de primer arranque OTA y la recuperación conservan el AP de rescate por el contrato de ota_guard. La sesión de mantenimiento ordinaria dura como máximo diez minutos. La transferencia sigue siendo exclusivamente OTA. El trabajador que atiende ArduinoOTA es el único que apaga la radio y no la desconecta durante una transferencia síncrona.
+
+El servicio de mantenimiento existente usa un único escritor. Se conserva la familia de dirección 0x10–1F. En la trama AA F1 y respuesta F2 se reservan 0x20 (estado), 0x21 (apertura) y 0x22 (cierre). Se conservan ticket, ocho bytes de datos, CRC y codificación por nibbles. Datos de consulta en cero. Respuesta de ocho bytes con resultado, estado, causa de reset del SDK, reservado y testigo de 32 bits little-endian. Apertura y cierre requieren el testigo reciente de un solo uso y cuatro ceros. Caduca en 3 s. Evita reenvíos accidentales y no autentica al operador. La aceptación es asíncrona. Confirmar el estado por lectura. La respuesta Ready solo acredita AP con IP. ArduinoOTA.begin no garantiza que el puerto responda.
+
+La apertura requiere parada remota en la Jetson, trama fresca con parada y freno al 100 %, tracción deshabilitada, consigna cero, Hall válido en reposo, freno aplicado y RC sin armar ni retener fuente. La ventana mantiene el bloqueo de tracción y dirección. Si se pierde la condición, se cierra el AP y se espera una parada válida antes de volver a la política normal. No se envía orden de movimiento. El aislamiento físico no se detecta por software.
+
+## Antes de considerar integración
+
+1. Resolver la vía de rescate independiente si el programa arranca pero fallan UART, credenciales, servicio, revisión o red. Mantener el perfil desplegado mientras falte esta garantía.
+2. Verificar en una segunda placa recuperable dos actualizaciones OTA consecutivas, revisión distinta en cada una, autenticación real, arranque, reversión, corte de enlace y fallos de arranque. Probar pérdida de UART y RC con tracción aislada. Validar las salidas físicas desde el encendido. Ninguna prueba de host acredita estos puntos.
+3. Migrar las funciones que hoy dependen de Telnet (SPID y NVS, Hall, registros de tareas, dirección, calibración y herramientas). En este perfil experimental esas funciones de Telnet quedan inaccesibles.
+4. Repetir captura en reposo y comparar por separado una carga de trabajo controlada. Añadir medición equivalente en ambas variantes de CPU, memoria dinámica, latencia al primer freno y dispersión temporal del PID. No atribuir el reinicio de #38 a la radio con estas mediciones.
+
+## Validación local y riesgos abiertos
+
+- Las pruebas de host ejercitan la tarea real con red, reloj y actuadores simulados. Cubren rechazo en movimiento y por RC, caducidad y reutilización del testigo, permiso de parada, apertura y cierre, vencimiento, UART antigua, fallo de encendido y apagado, validación y rescate. El perfil habitual conserva sus pruebas independientes.
+- La compilación local de referencia usó 1.019.145 bytes de flash y 75.564 de RAM estática. La experimental usó 908.833 y 75.300, respectivamente. El ahorro de 110.312 bytes de flash y 264 bytes estáticos no mide la memoria dinámica ni el rendimiento del procesador.
+- El cliente salus_control sigue dependiendo del servicio de mantenimiento opcional y de la revisión exacta. Falta desacoplar el rescate de esa dependencia, sin perder las comprobaciones que protegen las escrituras. No se cambió la herramienta de transferencia.
+- Un AP puede tener IP aunque el servidor no acepte una nueva carga. Antes de habilitar esta arquitectura en campo hace falta asegurar recuperación si una imagen inicia y valida correctamente las tareas, pero la siguiente carga falla. Mantener una vía de rescate independiente de la aplicación candidata y probar el regreso a una imagen conocida.

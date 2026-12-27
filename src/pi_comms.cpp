@@ -749,7 +749,8 @@ void taskPiCommsRx(void* parameter) {
           if ((byte & 0xf0) == 0x60) {
             diagnostic[diagnosticIndex++] = byte;
             if (diagnosticIndex == kSteeringWireSize) {
-              if (!otaGuard::active()) steeringDiagnosticRequest(diagnostic, millis());
+              if (!otaGuard::active() || otaGuard::mode.load() == otaGuard::Mode::Maintenance)
+                steeringDiagnosticRequest(diagnostic, millis());
               diagnosticIndex = 0;
             }
             continue;
