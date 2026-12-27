@@ -1,4 +1,26 @@
-# #39 · Ventana OTA por UART — ensayo de campo
+# #39 · WiFi de mantenimiento por UART
+
+## Estado de campo y mantenimiento
+
+### Instalación permanente en campo del 27/12/2026
+
+Instalado `f1cad313` en la ESP32 clásica. Una transferencia desde `bdb10b82` con la herramienta `10f7da7`, entorno `esp32dev-ota-uart`, 916.640 bytes, SHA-256 `9200996905986b9e75e679defb78129820e695a18df4d4d3d612f5d69307ebab`. Jetson en `b649229` con `SALUS_OTA_FIRMWARE_REVISION=f1cad313`. Se reinició el servicio con la parada mantenida y se conservó el perfil anterior. Sin cambios de PID, calibración, parámetros de tracción o prioridades de RC.
+
+- Superadas 108 pruebas del supervisor, los dos perfiles de ventana, el enclavamiento UART y 15 pruebas de la herramienta. En QEMU se comprobó que ambas distribuciones de particiones y la interrupción de arranque seleccionan el respaldo intacto. La prueba de UART tras la vuelta en QEMU falla al inicializar el WiFi del respaldo, igual que el control con ese respaldo solo.
+- En la placa real, la Jetson abrió por UART el AP inicialmente apagado y autenticó ArduinoOTA sin imagen. Tras el segundo desafío y el cierre UART, el supervisor exigió cinco segundos de salud continua dentro del límite de 60 s. La revisión quedó validada. El reinicio automático por ese plazo ya no está armado.
+- Pasado el minuto se volvió a abrir el AP por UART con la imagen ya válida. Autenticación OTA y nuevo desafío correctos. Cierre confirmado con estado 0 y pendiente 0. Sin Telnet. No se transfirió una segunda imagen desde el firmware nuevo.
+- Durante el reinicio hubo tres muestras de control sin actualizar. La primera muestra fresca indicó estop=false con freno 100 % y 0 m/s. La siguiente, 108 ms después, indicó estop=true. La orden de parada de la Jetson siguió activa. No se puede deducir el estado físico durante el hueco.
+- Se observó un CRC durante la reapertura posterior a la validación. Hubo 4.000 tramas RX y 2.000 TX sin nuevos CRC ni descartes en los 40 s previos. Tras el cierre, arranque 709575966 estable, 129/129 muestras frescas con parada, 0 m/s y freno 100 %, 1.279 RX y 640 TX sin CRC, errores TX ni descartes. Servicio activo, sin misión ni movimiento solicitado.
+- Ramas locales. Sin push ni integración. Quedan pendientes la migración de funciones de diagnóstico, la comparación de rendimiento en condiciones equivalentes y la validación en operación. Estos datos no establecen la causa de #31 ni #38.
+
+El instalador `install-uart` exige el respaldo de bdb10b82 y la revisión de partida bdb10b82. No repetirlo sobre la versión instalada. La selección de firmware y los controles de admisión están en `tools/jetson_ota.py`. El modo `flash` todavía compila el perfil clásico.
+
+Para mantenimiento con el robot detenido y aislado, desde el contenedor activo de la Jetson con el entorno ROS cargado usar `python3 -m salus_control.ota_window status`, luego `open` en lugar de `status`. Verificar el acceso desde el equipo de desarrollo con `python3 tools/jetson_ota.py auth`. Al terminar, ejecutar `python3 -m salus_control.ota_window close` y verificar el estado apagado. El AP se cierra a los diez minutos o al perder la condición de parada. La transferencia síncrona tiene prioridad hasta que finalice.
+
+Antes de un futuro cambio, preparar la revisión autorizada por el controlador y conservar una imagen anterior conocida. La autenticación de tamaño cero de ArduinoOTA dispara OTA_BEGIN_ERROR con UPDATE_ERROR_SIZE antes de seleccionar una partición. Si la imagen está pendiente, el inicio de una transferencia real reinicia la placa antes de escribir en el respaldo. Revisar el orden de las llamadas al actualizar Arduino. La validación utiliza la respuesta del servidor, el cierre explícito y los controles locales. La reversión automática solo protege la fase pendiente. La placa sigue sin acceso a BOOT o recuperación por cable.
+
+## Antecedentes de los ensayos temporales
+
 
 ## Ensayo puntual de reversión
 
