@@ -136,11 +136,11 @@ El PID lee ANGLE en una petición de dos bytes. El monitor auxiliar se retiró p
 - Disparo: espera notificaciones RC con `ulTaskNotifyTake` (timeout 30 ms) y utiliza `esp_timer_get_time` para medir la duracion de cada ciclo.
 - Flujo: selecciona fuente de setpoint para `speed_pid` segun prioridad:
   - Pi fresca + `DRIVE_EN=1`: `speed_cmd_u16` (`m/s x100`) + `REV_REQ` -> objetivo firmado (`m/s`).
-  - si Pi no esta fresca y RC esta fresco: `rc_throttle` -> objetivo `m/s` lineal (`0..100%` -> `0..4.17 m/s`).
+  - con Pi pasiva o sin enlace, RC armado y demanda válida: `rc_throttle` -> objetivo `m/s` lineal (`0..100%` -> `0..4.17 m/s`).
 - En todos los casos ejecuta `speedPidCompute` con magnitud (`abs`) y resuelve el sentido con el relé (`FWD/REV`). Además de `NORMAL`, `OVERSPEED` y `FAILSAFE`, en avance puede usar `STALL_ASSIST` y `STALL_LOCKOUT` cuando el Hall queda stale bajo demanda.
 - Recuperación por estancamiento: tras las gracias Hall existentes, un candidato de estancamiento en avance entrega un único impulso limitado (`90 %`, `1200 ms` por defecto). Si Hall no vuelve, entra en `STALL_LOCKOUT` y corta tracción hasta soltar/reemitir la consigna o cambiar fuente/dirección. E-stop, freno y safety lock siempre tienen prioridad.
 - Overspeed: ante un exceso reduce potencia desde el primer ciclo. Ver [confirmación de excesos menores en avance Pi, freno y retención](SPID_ACCEL_PID.md#overspeed).
-- Arbitraje de freno: con Pi fresca aplica `max(brake_u8_pi, brake_overspeed_auto)`; en RC aplica `max(brake_rc_manual, brake_overspeed_auto)`; con `ESTOP` fuerza `100%`.
+- Arbitraje de freno: con Pi fresca aplica `max(brake_u8_pi, brake_overspeed_auto)`; en RC aplica `max(brake_rc_manual, brake_overspeed_auto)`; con `ESTOP` fuerza `100%`. Al arrancar o caducar UART mantiene freno completo hasta recibir neutro o una demanda RC autorizada sin enlace. Ver [condiciones de recuperación](COMMS.md#6-failsafe-de-enlace).
 - Datos viejos: si el snapshot supera 50 ms sin actualizar, fuerza 0 como entrada y cada 500 ms emite `[DRIVE] sin datos frescos` cuando el logging esta habilitado.
 - Logging: combina en un solo mensaje `[DRIVE]` los cambios de RC filtrado, duty y angulo de freno, reduciendo el ruido en Telnet.
 - Instrumentacion: reporta `dt` fuera de objetivo y ciclos >4 ms con cooldown de 1 s para detectar latencias anormales.

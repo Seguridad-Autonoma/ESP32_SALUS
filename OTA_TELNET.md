@@ -601,8 +601,9 @@ recuperación de comunicaciones. No realizar un ensayo destructivo en el Rover.
 Referencia https://docs.espressif.com/projects/esp-idf/en/v4.4.8/esp32/api-reference/system/ota.html
 
 La parada UART integrada en ad03e5a conserva la orden aceptada al perder datos,
-bloquea RC y overrides de tracción y pide 100 % de freno. Una trama fresca
-sin estop la libera. El latch reside en RAM y se pierde al reiniciar.
+bloquea RC y overrides de tracción y pide 100 % de freno. El [neutro UART](COMMS.md#6-failsafe-de-enlace)
+la libera. El latch reside en RAM. Tras reiniciar se espera neutro con freno
+completo, sin atribuir el bloqueo a una orden remota.
 Nunca depender de esa orden durante OTA. No reanudar la marcha automáticamente.
 Prueba local del latch sin hardware con
 `c++ -Iinclude tools/tests/uart_estop_latch.cpp -o /tmp/salus-latch && /tmp/salus-latch`.

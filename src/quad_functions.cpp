@@ -1252,7 +1252,7 @@ void taskQuadDriveControl(void* parameter) {
   initialRuntime.source = QuadDriveControlSource::kNone;
   initialRuntime.piFresh = false;
   initialRuntime.piEstopActive = false;
-  initialRuntime.speedPidFailsafe = false;
+  initialRuntime.speedPidFailsafe = true;  // Waiting for control authority.
   initialRuntime.speedPidOverspeed = false;
   initialRuntime.appliedBrakePercent = 100;
   initialRuntime.speedTargetSignedMps = 0.0f;
@@ -1323,7 +1323,9 @@ void taskQuadDriveControl(void* parameter) {
     const bool piFresh = readFreshUart(piSnapshot, piAgeTicks, kPiSnapshotFreshTicks,
                                       piCommsGetRxSnapshot, [] { return xTaskGetTickCount(); });
 
-    const bool uartStop = uartEstopLatch.update(piFresh, piSnapshot.estop);
+    uartEstopLatch.update(piFresh, piSnapshot, kPiSnapshotFreshTicks);
+    const bool uartStop = uartEstopLatch.stopped();
+    const bool waitingForNeutral = uartEstopLatch.waiting();
     const auto steering = steeringHealth();
     const bool piEstopActive = uartStop || SteeringInterlock::tripped(steering);
 
@@ -1333,7 +1335,7 @@ void taskQuadDriveControl(void* parameter) {
     bool pwmOverrideEnabled = false;
     int pwmOverridePercent = 0;
     quadDriveGetPwmOverride(pwmOverrideEnabled, pwmOverridePercent);
-    if (rcSafetyLockActive || piEstopActive) {
+    if (rcSafetyLockActive || piEstopActive || waitingForNeutral) {
       speedTargetOverrideEnabled = false;
       speedTargetOverrideMps = 0.0f;
       pwmOverrideEnabled = false;
@@ -1351,7 +1353,7 @@ void taskQuadDriveControl(void* parameter) {
     bool commandFromPi = false;
     bool commandFromPwmOverride = false;
     bool throttleInhibit = false;
-    const uint8_t piBrakePercent = piEstopActive ? 100u : (piFresh ? piSnapshot.brake : 0u);
+    const uint8_t piBrakePercent = (piEstopActive || waitingForNeutral) ? 100u : piSnapshot.brake;
     const bool piBrakeActive = piFresh && !piEstopActive && (piBrakePercent > 0u);
     const bool piDriveEnabled = piFresh && piSnapshot.driveEnabled;
     const bool piSpeedPidRequested = piDriveEnabled && !piEstopActive && !piBrakeActive;
@@ -1422,8 +1424,13 @@ void taskQuadDriveControl(void* parameter) {
 
     const bool rcSpeedPidEligible =
         rcAuthorityAllowed && rcDriveArmed && rcFresh && !rcManualBrakeActive;
+    // Independent RC requires the existing neutral arm and an actual demand.
+    // Neither a centered receiver nor its dropout grace can release the hold.
+    const bool rcDemand = rcSpeedPidEligible && rcInputState == RcDriveInputState::kAccel &&
+                          rawThrottle > kRcNeutralDeadbandPercent;
+    const bool uartFailsafe = waitingForNeutral && !rcDemand;
     const bool rcCanLatch =
-        rcAuthorityAllowed && rcDriveArmed && !rcManualBrakeActive && !piEstopActive;
+        rcAuthorityAllowed && rcDriveArmed && !rcManualBrakeActive && !piEstopActive && !uartFailsafe;
     const bool rcDropoutGraceActive =
         rcSourceLatched && rcCanLatch && rcLastFreshTick != 0 &&
         (sampleTick - rcLastFreshTick) <= kRcSourceDropoutGraceTicks;
@@ -1431,7 +1438,7 @@ void taskQuadDriveControl(void* parameter) {
     const bool rcUsingLatchThisCycle = (!rcSpeedPidEligible && rcDropoutGraceActive);
     const bool rcReverseRequested = rcCanLatch && (rcFresh || rcDropoutGraceActive) && rcReverseSwitchActive;
     SpeedControlSource speedControlSource = SpeedControlSource::kNone;
-    if (rcSafetyLockActive) {
+    if (rcSafetyLockActive || uartFailsafe) {
       speedControlSource = SpeedControlSource::kNone;
       commandValue = 0;
       throttleInhibit = true;
@@ -1860,12 +1867,14 @@ void taskQuadDriveControl(void* parameter) {
     const bool steeringBrake = SteeringInterlock::fullBrake(steering) ||
                                SteeringInterlock::fullBrake(finalSteering);
     const bool steeringTrip = SteeringInterlock::tripped(finalSteering);
-    if (steeringBlocked) {
+    if (steeringBlocked || uartFailsafe) {
       throttleInhibit = true;
       commandValue = 0;
       speedPidReset();
     }
-    const uint8_t appliedBrakePercent = resolveAppliedBrakePercent(rcSafetyLockActive || stoppingReverse || otaGuard::active() || steeringBrake,
+    const bool forceBrake = rcSafetyLockActive || uartFailsafe || stoppingReverse ||
+                            otaGuard::active() || steeringBrake;
+    const uint8_t appliedBrakePercent = resolveAppliedBrakePercent(forceBrake,
                                                                    piBlocksRc,
                                                                    piEstopActive,
                                                                    piBrakePercent,
@@ -1874,6 +1883,7 @@ void taskQuadDriveControl(void* parameter) {
                                                                    brakeOverrideEnabled,
                                                                    brakeOverridePercent);
     const DriveThrottleInhibitReason inhibitReason =
+        uartFailsafe ? DriveThrottleInhibitReason::kFailsafe :
         resolveThrottleInhibitReason(rcSafetyLockActive,
                                      piEstopActive,
                                      speedControlSource,
@@ -1899,7 +1909,7 @@ void taskQuadDriveControl(void* parameter) {
                                                                            speedControlSource,
                                                                            piFresh,
                                                                            piEstopActive || steeringTrip,
-                                                                           speedPidFailsafe || steeringTrip,
+                                                                           speedPidFailsafe || steeringTrip || uartFailsafe,
                                                                            speedPidOverspeed,
                                                                            appliedBrakePercent,
                                                                            speedTargetSignedMps,
@@ -1929,7 +1939,7 @@ void taskQuadDriveControl(void* parameter) {
     if (otaGuard::active()) {
       otaGuard::pulse(otaGuard::Signal::Drive, g_initialized && g_brakeInitialized &&
                       duty == g_config.pwmMinDuty && throttleInhibit && appliedBrakePercent == 100 &&
-                      piFresh && uartStop && !steeringTrip && !piDriveEnabled && piSnapshot.speedCmdCentiMps == 0);
+                      piFresh && piSnapshot.estop && !steeringTrip && !piDriveEnabled && piSnapshot.speedCmdCentiMps == 0);
     }
 
     bool brakeServoAValid = false;

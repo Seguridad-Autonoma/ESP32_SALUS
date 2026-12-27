@@ -36,7 +36,7 @@ drive = r'''
 void checkOutputs(S::State steering, int mask, bool cut, int brake) {
     bool throttleInhibit = false;
     int commandValue = (mask & 1) ? -99 : 99;
-    bool rcSafetyLockActive = false, stoppingReverse = false;
+    bool rcSafetyLockActive = false, stoppingReverse = false, uartFailsafe = mask & 8;
     bool piBlocksRc = mask & 2, piEstopActive = false;
     uint8_t piBrakePercent=0, rcBrakePercent=0, overspeedBrakePercent=0;
     bool brakeOverrideEnabled = mask & 4;
@@ -53,6 +53,7 @@ int main() {
       health = {};
       checkOutputs(S::Starting,mask,true,100);
       reset(wrap);
+      checkOutputs(S::Ready,mask | 8,true,100);
       checkOutputs(S::Ready,mask,false,0);
       feed(0x1800);
       checkOutputs(S::Ready,mask,true,0);

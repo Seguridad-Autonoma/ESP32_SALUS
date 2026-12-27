@@ -79,11 +79,11 @@ pero no deben esperar esa trama de este firmware ni inventar mediciones si falta
 
 ### Tracción/freno (`taskQuadDriveControl`)
 
-- Frame Pi fresco (`<=120 ms`) + `DRIVE_EN=1` -> usa `speed_cmd_u16` como target de velocidad en `m/s`.
+- Tras el [neutro de arranque o recuperación](COMMS.md#6-failsafe-de-enlace), frame Pi fresco (`<=120 ms`) + `DRIVE_EN=1` -> usa `speed_cmd_u16` como target de velocidad en `m/s`.
 - `ESTOP=1` -> throttle 0 + freno 100%.
 - Freno aplicado final:
   - Pi fresca: `max(brake_u8_pi, brake_overspeed_auto)`
-  - Pi no fresca: `max(brake_rc_manual, brake_overspeed_auto)`
+  - Pi no fresca: 100 % salvo demanda RC válida, siempre sujeto a las protecciones.
 
 ### Dirección (`taskPidControl`)
 
