@@ -749,7 +749,12 @@ void taskPiCommsRx(void* parameter) {
           if ((byte & 0xf0) == 0x60) {
             diagnostic[diagnosticIndex++] = byte;
             if (diagnosticIndex == kSteeringWireSize) {
+#ifdef SALUS_UART_OTA
+              // The dispatcher only admits radio and revision during rehearsal.
+              if (!otaGuard::recovering()) steeringDiagnosticRequest(diagnostic, millis());
+#else
               if (!otaGuard::active()) steeringDiagnosticRequest(diagnostic, millis());
+#endif
               diagnosticIndex = 0;
             }
             continue;

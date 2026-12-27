@@ -68,8 +68,12 @@ void begin() {
   if (err == ESP_ERR_NOT_SUPPORTED) return hold("hold: unsupported OTA state");
   if (err != ESP_OK) return hold("hold: OTA state read failed");
   if (image == ESP_OTA_IMG_VALID) {
+#if SALUS_UART_OTA == 1
+    return hold("hold: rehearsal requires pending image");
+#else
     mode.store(Mode::Normal);
     return;
+#endif
   }
   if (image == ESP_OTA_IMG_NEW) return hold("hold: NEW not transitioned");
   if (image == ESP_OTA_IMG_UNDEFINED) return hold("hold: UNDEFINED");

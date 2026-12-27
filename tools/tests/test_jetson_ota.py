@@ -90,3 +90,125 @@ class AuthTest(unittest.TestCase):
                 key = hashlib.md5(b"dummy").hexdigest().encode()
                 self.assertEqual(digest, hashlib.md5(key+b":"+b"a"*32+b":"+nonce).hexdigest().encode())
                 self.assertEqual(sent[2:], [b"999\n"] if isinstance(result, TimeoutError) else [])
+
+
+class TrialTest(unittest.TestCase):
+    def test_only_reviewed_pair(self):
+        from pathlib import Path
+        import hashlib
+        with patch.object(jetson_ota, "TRIAL_SHA256", hashlib.sha256(b"trial").hexdigest()), \
+                patch.object(jetson_ota, "BACKUP_SHA256", hashlib.sha256(b"field").hexdigest()):
+            for pair in ((b"field", b"production"), (b"wrong", b"trial")):
+                with patch("pathlib.Path.read_bytes", side_effect=pair), self.assertRaises(RuntimeError):
+                    jetson_ota.trial_image(Path("."), Path("backup"))
+            with patch("pathlib.Path.read_bytes", side_effect=[b"field", b"trial"]):
+                self.assertEqual(jetson_ota.trial_image(Path("."), Path("backup")), b"trial")
+
+    def test_no_upload_on_failed_checks(self):
+        data = dict(mode="trial-60", auth="dummy", preflight="test")
+        for phase in ("auth", "preflight", "ok"):
+            with patch.object(remote, "authenticate") as auth, patch.object(
+                    remote.subprocess, "run") as check, patch.object(remote, "upload") as upload:
+                if phase == "ok":
+                    remote.transfer(data, "127.0.0.1")
+                    auth.assert_called_once()
+                    check.assert_called_once()
+                    self.assertTrue(check.call_args.kwargs["check"])
+                    upload.assert_called_once()
+                else:
+                    (auth if phase == "auth" else check).side_effect = RuntimeError("blocked")
+                    with self.assertRaises(RuntimeError):
+                        remote.transfer(data, "127.0.0.1")
+                    upload.assert_not_called()
+
+    def test_brake_and_motion(self):
+        from types import SimpleNamespace
+        from tools.ota_trial_check import require_idle
+        safe = dict(ready=True, fresh=True, speed_valid=True, speed_mps_measured=0.,
+                    estop=True, brake_applied_pct=100, drive_enabled=False,
+                    reverse_requested=False, control_source="NONE")
+        nav = [(10, SimpleNamespace(goal_active=False, manual_enabled=False))] * 3
+        drive = [(10, SimpleNamespace(**safe))] * 10
+        require_idle(drive, nav, 10)
+        for key, value in (("estop", False), ("brake_applied_pct", 0), ("drive_enabled", True),
+                           ("speed_mps_measured", .2), ("control_source", "RC"), ("fresh", False)):
+            bad = SimpleNamespace(**{**safe, key: value})
+            with self.assertRaises(RuntimeError):
+                require_idle([(10, bad)] + drive, nav, 10)
+        with self.assertRaises(RuntimeError):
+            require_idle(drive, nav, 11)
+        with self.assertRaises(RuntimeError):
+            require_idle(drive, [(10, SimpleNamespace(goal_active=True))] + nav, 10)
+
+    def test_trial_uses_pinned_file_without_rebuilding(self):
+        import json
+        with patch("sys.argv", ["jetson_ota.py", "trial-60", "--backup", "backup"]), \
+                patch.object(jetson_ota, "revision", return_value="abcdef01"), \
+                patch.object(jetson_ota, "trial_image", return_value=b"\xe9test"), \
+                patch("getpass.getpass", return_value="test"), \
+                patch("pathlib.Path.read_text", side_effect=[
+                    r'-DWIFI_AP_PASS=\"test\" -DOTA_PASSWORD=\"test\"', "preflight", "tool", "remote"]), \
+                patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(jetson_ota.main(), 0)
+            ancestry, transfer = run.call_args_list
+            self.assertEqual(ancestry.args[0][0], "git")
+            self.assertEqual(transfer.args[0][0], "ssh")
+            msg = json.loads(transfer.kwargs["input"])
+            self.assertEqual((msg["mode"], msg["preflight"]), ("trial-60", "preflight"))
+
+
+class DisconnectTest(unittest.TestCase):
+    def test_wait_only_for_route_after_profile_deletion(self):
+        wifi, eth = {"dev": remote.DEV}, {"dev": remote.ETH}
+        with patch.object(remote, "route", side_effect=[wifi, wifi, eth]), \
+                patch.object(remote, "check_network", return_value=eth) as check, \
+                patch.object(remote.time, "sleep") as sleep:
+            remote.verify_disconnect()
+            self.assertEqual(sleep.call_count, 2)
+            check.assert_called_once()
+
+    def test_persistent_wrong_route_still_fails(self):
+        wifi = {"dev": remote.DEV}
+        with patch.object(remote, "route", return_value=wifi), \
+                patch.object(remote, "check_network", return_value=wifi), \
+                patch.object(remote.time, "sleep"), self.assertRaises(RuntimeError):
+            remote.verify_disconnect()
+
+
+class InstallTest(unittest.TestCase):
+    def test_failed_auth_cannot_confirm_or_reflash(self):
+        data = dict(mode='install-uart', target='fake', wifi='dummy', sudo='dummy', auth='dummy', image='test')
+        for fail in (True, False):
+            events = []
+
+            def session(d):
+                events.append(d['mode'])
+                if d['mode'] == 'auth':
+                    self.assertNotIn('image', d)
+                    if fail:
+                        raise TimeoutError()
+
+            with patch.object(remote.json, 'load', return_value=data), patch.object(
+                    remote, 'session', session), patch.object(remote.time, 'sleep'), patch.object(
+                    remote, 'controller', side_effect=lambda d, a: events.append(a)):
+                if fail:
+                    with self.assertRaises(TimeoutError):
+                        remote.remote()
+                else:
+                    remote.remote()
+                self.assertEqual(events, ['install-uart', 'open', 'auth'] +
+                                 ([] if fail else ['close', 'verified']))
+
+    def test_only_release_digest(self):
+        from pathlib import Path
+        import hashlib
+        with patch.object(jetson_ota, 'BACKUP_SHA256', hashlib.sha256(b'known').hexdigest()), \
+                patch.object(jetson_ota, 'RELEASE_SHA256', hashlib.sha256(b'new').hexdigest()):
+            for image in (b'wrong', b'new'):
+                with patch('pathlib.Path.read_bytes', side_effect=[b'known', image]):
+                    if image == b'new':
+                        self.assertEqual(jetson_ota.trial_image(Path('.'), Path('old'), True), image)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            jetson_ota.trial_image(Path('.'), Path('old'), True)

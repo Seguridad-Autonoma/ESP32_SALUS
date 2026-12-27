@@ -62,10 +62,22 @@ def authenticate(ip, password):
     probe(ip)
 
 
-def check_network():
-    def route(target):
-        return json.loads(subprocess.check_output(["ip", "-j", "route", "get", target]))[0]
+def route(target):
+    return json.loads(subprocess.check_output(["ip", "-j", "route", "get", target]))[0]
 
+
+def verify_disconnect():
+    # NetworkManager can acknowledge deletion before the kernel drops the AP route.
+    # Only retry the route lookup, never the OTA transaction.
+    for _ in range(20):
+        if route(AP)["dev"] == ETH:
+            break
+        time.sleep(.25)
+    if check_network()["dev"] != ETH:
+        raise RuntimeError("Verificar la ruta tras desconectar")
+
+
+def check_network():
     if route("1.1.1.1")["dev"] != ETH:
         raise RuntimeError("Internet no sale por Ethernet")
     subprocess.run(["curl", "-fsS", "--max-time", "6", "-o", "/dev/null",
@@ -90,8 +102,25 @@ def upload(data, ip):
     print("espota informó éxito. Verificar reinicio, versión y telemetría antes de operar.")
 
 
-def remote():
-    data = json.load(sys.stdin)
+def controller(data, action="check"):
+    args = [] if action == "check" else [action, data["target"]]
+    subprocess.run(["docker", "exec", "-i", "salus-robot-real-runtime", "bash", "-ec",
+                    'source /opt/ros/humble/setup.bash; source /ros2_ws/install/setup.bash; '
+                    'python3 -Bu - "$@"', "ota", *args], text=True, input=data["preflight"],
+                   timeout=16, check=True)
+
+
+def transfer(data, ip):
+    if data["mode"] in ("trial-60", "install-uart"):
+        authenticate(ip, data["auth"])
+        controller(data)
+    else:
+        probe(ip)
+        time.sleep(1)
+    upload(data, ip)
+
+
+def session(data):
     mode = data["mode"]
     name = "salus-test-" + secrets.token_hex(6)
 
@@ -108,7 +137,7 @@ def remote():
          "ipv4.never-default", "yes", "ipv4.ignore-auto-dns", "yes",
          "ipv4.ignore-auto-routes", "yes", "ipv6.method", "disabled")
     try:
-        seconds = 600 if mode == "flash" else 60
+        seconds = 600 if mode in ("flash", "trial-60", "install-uart") else 60
         root("systemd-run", "--unit=" + name, f"--on-active={seconds}s",
              "--timer-property=AccuracySec=1s", "/usr/bin/nmcli", "con", "delete", name)
         subprocess.run(["systemctl", "is-active", name + ".timer"], check=True)
@@ -123,10 +152,8 @@ def remote():
             probe(ip)
         elif mode == "auth":
             authenticate(ip, data["auth"])
-        elif mode == "flash":
-            probe(ip)
-            time.sleep(1)
-            upload(data, ip)
+        elif mode in ("flash", "trial-60", "install-uart"):
+            transfer(data, ip)
         elif mode == "connect":
             print("Conexión temporal disponible desde otra sesión SSH")
             while subprocess.call(["systemctl", "is-active", "--quiet", name + ".timer"]) == 0:
@@ -138,8 +165,22 @@ def remote():
             root("nmcli", "con", "delete", name)
         subprocess.run(["sudo", "-k", "-S", "-p", "", "systemctl", "stop", name + ".timer"],
                        input=data["sudo"] + "\n", text=True, stderr=subprocess.DEVNULL)
-        if check_network()["dev"] != ETH:
-            raise RuntimeError("Verificar la ruta tras desconectar")
+        verify_disconnect()
+
+
+def remote():
+    data = json.load(sys.stdin)
+    session(data)
+    if data["mode"] == "install-uart":
+        time.sleep(2)
+        controller(data, "open")
+        # New WiFi session, without a firmware payload. On failure do not
+        # issue the closing command. The independent supervisor rolls back.
+        session({key: data[key] for key in ("wifi", "sudo", "auth")} | {"mode": "auth"})
+        controller(data, "close")
+        time.sleep(6)
+        controller(data, "verified")
+        print("UART_OTA_VALIDATED", data["target"])
 
 
 if __name__ == "__main__":

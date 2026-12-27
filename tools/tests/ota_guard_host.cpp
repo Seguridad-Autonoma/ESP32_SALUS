@@ -86,7 +86,12 @@ int main(int argc, char** argv) {
     otaGuard::service(server);
     if(s=="valid") {
       assert(server.calls==1);
-      assert(!otaGuard::active() && !callback && !confirms && !rollbacks); return 0;
+#if SALUS_UART_OTA == 1
+      assert(otaGuard::recovering());
+#else
+      assert(!otaGuard::active());
+#endif
+      assert(!callback && !confirms && !rollbacks); return 0;
     }
     assert(otaGuard::active());
     const bool blocked=s=="same-slot" || s=="no-slot" || s=="overlap" ||
@@ -126,6 +131,10 @@ int main(int argc, char** argv) {
       }
       otaGuard::poll();
       otaGuard::service(server);
+#if SALUS_UART_OTA == 1
+      assert(!confirms && otaGuard::active());
+      if (!otaGuard::recovering()) assert(server.calls==0);
+#endif
       if(!otaGuard::active()) {
         assert(server.calls==1);
         assert(confirms==1 && rollbacks==0);
@@ -142,9 +151,14 @@ int main(int argc, char** argv) {
     assert(otaGuard::active());
     if(reason==RESTART) assert(s=="hang" && !confirms && !rollbacks);
     else {
+#if SALUS_UART_OTA == 1
+      assert(rollbacks==1 && !confirms && !refused);
+      assert(clockMs-start==(timerFail ? 0u : 60000u));
+#else
       assert(rollbacks==1 && confirms==int(failed));
       assert(clockMs-start==(timerFail ? 0u : failed ? 5000u : 60000u));
       assert(s!="ok" && s!="wrap" && s!="gap" && s!="transient" && !refused);
+#endif
     }
   }
 }

@@ -274,11 +274,19 @@ static TaskHandle_t g_taskPiRxHandle = nullptr;
 static TaskHandle_t g_taskPiTxHandle = nullptr;
 static TaskHandle_t g_taskHazardHandle = nullptr;
 
+static void startOtaTask() {
+  if (startTaskPinned(taskOtaTelnet, "OTA", STACK_OTA, &g_otaConfig, 3, &g_taskOtaHandle, 0)) {
+    systemDiagRegisterTask(SystemDiagTaskId::kOtaTelnet, "OTA", g_taskOtaHandle);
+  }
+}
+
 void setup() {
   otaGuard::begin();
+#ifndef SALUS_UART_OTA
   InicializaWiFi();
   InicializaTelnet();
   InicializaOTA();
+#endif
   systemDiagInit();
 
   g_pidController.setTunings(PID_KP, PID_KI, PID_KD);
@@ -305,9 +313,9 @@ void setup() {
     broadcastIf(debug::kLogBridge, "Inicializado H-bridge (pins 21 enable, 22 left PWM, 23 right PWM)");
   }
 
-  if (startTaskPinned(taskOtaTelnet, "OTA", STACK_OTA, &g_otaConfig, 3, &g_taskOtaHandle, 0)) {
-    systemDiagRegisterTask(SystemDiagTaskId::kOtaTelnet, "OTA", g_taskOtaHandle);
-  }
+#ifndef SALUS_UART_OTA
+  startOtaTask();
+#endif
   if (debug::kEnableBridgeTask) {
     startTaskPinned(taskBridgeTest, "BridgeTest", STACK_BRIDGE, &g_bridgeConfig, 2, nullptr, 1);
   }
@@ -354,6 +362,9 @@ void setup() {
     broadcastIf(true, "[SPD][HALL] Error inicializando backend Hall");
   }
 
+#ifdef SALUS_UART_OTA
+  startOtaTask();
+#endif
   if (HAZARD_ENABLED) {
     if (!hazardLightInit(g_hazardLightConfig)) {
       broadcastIf(true, "[HAZARD] Error inicializando relé de emergencia");

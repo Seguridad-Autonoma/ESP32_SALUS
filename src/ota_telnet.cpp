@@ -59,6 +59,22 @@
 #define OTA_PASSWORD ""
 #endif
 
+#ifdef SALUS_UART_OTA
+// The AP credentials remain in one place. No STA, Telnet server, queues or logs.
+bool startMaintenanceAp() {
+  if (strlen(WIFI_AP_PASS) < 8 || !strlen(OTA_PASSWORD)) return false;
+  if (!WiFi.mode(WIFI_AP) || !WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASS)) return false;
+  ArduinoOTA.setHostname(OTA_HOSTNAME);
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+  ArduinoOTA.setMdnsEnabled(false);
+  ArduinoOTA.begin();
+  return uint32_t(WiFi.softAPIP()) != 0;
+}
+void EnviarMensajeTelnet(const String&) {}
+void serialIf(bool, const String&) {}
+void telnetIf(bool, const String&) {}
+void broadcastIf(bool, const String&) {}
+#else
 #ifndef WIFI_STA_CONNECT_TIMEOUT_MS
 #define WIFI_STA_CONNECT_TIMEOUT_MS 10000
 #endif
@@ -3445,3 +3461,5 @@ void taskOtaTelnet(void* parameter) {
     vTaskDelayUntil(&lastWake, period);
   }
 }
+
+#endif  // SALUS_UART_OTA

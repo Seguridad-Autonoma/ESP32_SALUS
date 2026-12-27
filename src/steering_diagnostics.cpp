@@ -1,4 +1,8 @@
 #include "steering_diagnostics.h"
+#ifdef SALUS_UART_OTA
+#include "ota_window.h"
+#include "ota_guard.h"
+#endif
 
 #include <Arduino.h>
 #include <Preferences.h>
@@ -120,7 +124,15 @@ void steeringDiagnosticRequest(const uint8_t (&wire)[kSteeringWireSize], uint32_
     if ((hi & 0xf0) != 0x60 || (lo & 0xf0) != 0x60) return;
     raw[i] = ((hi & 15) << 4) | (lo & 15);
   }
-  if ((req.operation & 0xf0) != kVersion || crc8(raw, sizeof(req) - 1) != req.crc) return;
+  if (crc8(raw, sizeof(req) - 1) != req.crc) return;
+#ifdef SALUS_UART_OTA
+  const bool radio = req.operation >= otaWindow::Status && req.operation <= otaWindow::Close;
+  if (!radio && (req.operation & 0xf0) != kVersion) return;
+  if (!radio && otaGuard::active() && req.operation != (kVersion | Revision)) return;
+  const uint32_t nonce = req.operation == otaWindow::Status ? esp_random() : 0;
+#else
+  if ((req.operation & 0xf0) != kVersion) return;
+#endif
 
   portENTER_CRITICAL(&lock);
   if (knownRequest && std::memcmp(previousRequest.id, req.id, sizeof(req.id)) == 0) {
@@ -139,6 +151,14 @@ void steeringDiagnosticRequest(const uint8_t (&wire)[kSteeringWireSize], uint32_
   std::memcpy(response.id, req.id, sizeof(req.id));
   auto& out = response.payload;
   out[0] = Ok;
+#ifdef SALUS_UART_OTA
+  if (radio) {
+    otaWindow::handle(req.operation, req.payload, nowMs, nonce, out);
+    responsePending = true;
+    portEXIT_CRITICAL(&lock);
+    return;
+  }
+#endif
   switch (req.operation & 15) {
     case Status:
       out[1] = capture;
