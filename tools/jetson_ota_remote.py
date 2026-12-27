@@ -90,6 +90,18 @@ def upload(data, ip):
     print("espota informó éxito. Verificar reinicio, versión y telemetría antes de operar.")
 
 
+def transfer(data, ip):
+    if data["mode"] == "trial-60":
+        authenticate(ip, data["auth"])
+        subprocess.run(["docker", "exec", "-i", "salus-robot-real-runtime", "bash", "-ec",
+                        "source /opt/ros/humble/setup.bash; source /ros2_ws/install/setup.bash; "
+                        "python3 -Bu -"], text=True, input=data["preflight"], timeout=16, check=True)
+    else:
+        probe(ip)
+        time.sleep(1)
+    upload(data, ip)
+
+
 def remote():
     data = json.load(sys.stdin)
     mode = data["mode"]
@@ -108,7 +120,7 @@ def remote():
          "ipv4.never-default", "yes", "ipv4.ignore-auto-dns", "yes",
          "ipv4.ignore-auto-routes", "yes", "ipv6.method", "disabled")
     try:
-        seconds = 600 if mode == "flash" else 60
+        seconds = 600 if mode in ("flash", "trial-60") else 60
         root("systemd-run", "--unit=" + name, f"--on-active={seconds}s",
              "--timer-property=AccuracySec=1s", "/usr/bin/nmcli", "con", "delete", name)
         subprocess.run(["systemctl", "is-active", name + ".timer"], check=True)
@@ -123,10 +135,8 @@ def remote():
             probe(ip)
         elif mode == "auth":
             authenticate(ip, data["auth"])
-        elif mode == "flash":
-            probe(ip)
-            time.sleep(1)
-            upload(data, ip)
+        elif mode in ("flash", "trial-60"):
+            transfer(data, ip)
         elif mode == "connect":
             print("Conexión temporal disponible desde otra sesión SSH")
             while subprocess.call(["systemctl", "is-active", "--quiet", name + ".timer"]) == 0:

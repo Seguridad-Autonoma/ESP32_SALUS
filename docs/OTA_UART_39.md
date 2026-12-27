@@ -1,6 +1,27 @@
 # #39 · Ventana OTA por UART — prototipo local
 
-**Solo compilación y pruebas sin hardware. No instalar en la unidad de patrulla.** El operador requiere conservar acceso remoto aun si falla la actualización. El prototipo todavía depende de UART, del servicio de mantenimiento, de la revisión esperada y de la disponibilidad del AP. Un primer arranque correcto no demuestra que se pueda cargar una segunda versión. El entorno experimental `esp32dev-ota-ap-uart` rechaza la carga de PlatformIO. La herramienta habitual de la Jetson sigue seleccionando `esp32dev-ota-ap`. No publicar el binario experimental como imagen instalable.
+## Ensayo puntual de reversión
+
+La carga normal de la Jetson sigue seleccionando `esp32dev-ota-ap`. PlatformIO
+sigue bloqueando la carga directa del entorno de ensayo. La herramienta incorpora
+el modo separado `trial-60` con `--backup` para un ensayo autorizado en
+mantenimiento. Solo admite el artefacto exacto de `74f5e235` probado en QEMU
+y exige el respaldo exacto de `bdb10b82`. Ambos SHA-256 están fijados en la
+herramienta. Una compilación posterior con SHA distinto se rechaza. El respaldo
+local no se envía. No se modifica el cargador de arranque ni la tabla de particiones.
+
+El modo autentica por OTA, exige la revisión de partida por el servicio UART
+y verifica reposo, parada remota persistente, freno, tracción, RC y ausencia
+de misión antes de una transferencia. El operador debe verificar el aislamiento
+físico, la alimentación y el E-stop. Ver las condiciones de OTA_TELNET.md.
+En la unidad de campo el operador autorizó expresamente este ensayo sin
+recuperación por cable. Es una excepción para esta prueba. Si el programa
+no llega a iniciar el supervisor o falla el retorno, se puede perder el acceso.
+
+Registrar las revisiones durante la prueba, comprobar la vuelta a bdb10b82,
+el nuevo identificador de arranque y la parada, y repetir la autenticación
+por OTA sin imagen. No repetir una carga si hay dudas sobre la transferencia.
+El éxito del transporte por sí solo no acredita la reversión.
 
 ## Línea base del 27/12/2026, 12:57:45 ART
 
