@@ -212,3 +212,89 @@ class InstallTest(unittest.TestCase):
                     else:
                         with self.assertRaises(RuntimeError):
                             jetson_ota.trial_image(Path('.'), Path('old'), True)
+
+
+class UpdateTest(unittest.TestCase):
+    def test_only_installed_and_candidate(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from tools.ota_trial_check import authorize_pair
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "ota-revisions"
+            path.write_bytes(b"aaaaaaaa\n")
+            for old, new in [(b"bbbbbbbb", b"cccccccc"), (b"aaaaaaaa", b"aaaaaaaa"),
+                             (b"aaaaaaaa", b"12345678\n")]:
+                with self.assertRaises(RuntimeError):
+                    authorize_pair(path, old, new)
+                self.assertEqual(path.read_bytes(), b"aaaaaaaa\n")
+            authorize_pair(path, b"aaaaaaaa", b"bbbbbbbb")
+            self.assertEqual(path.read_bytes(), b"aaaaaaaa bbbbbbbb\n")
+            authorize_pair(path, b"bbbbbbbb", b"cccccccc")
+            self.assertEqual(path.read_bytes(), b"bbbbbbbb cccccccc\n")
+            authorize_pair(path, b"bbbbbbbb", b"dddddddd")
+            self.assertEqual(path.read_bytes(), b"bbbbbbbb dddddddd\n")
+
+    def test_new_update_builds_uart_and_checks_layout(self):
+        import json
+        with patch("sys.argv", ["jetson_ota.py", "update", "--current", "aaaaaaaa"]), \
+                patch.object(jetson_ota, "revision", return_value="bbbbbbbb"), \
+                patch("shutil.which", return_value="pio"), patch("getpass.getpass", return_value=""), \
+                patch("pathlib.Path.read_text", side_effect=[
+                    r'-DWIFI_AP_PASS=\"test\" -DOTA_PASSWORD=\"test\"', "preflight", "tool", "remote"]), \
+                patch("pathlib.Path.read_bytes", return_value=b"\xe9test"), patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(jetson_ota.main(), 0)
+            ancestor, build, layout, upload = run.call_args_list
+            self.assertEqual(build.args[0][-1], "esp32dev-ota-uart")
+            self.assertTrue(layout.args[0][1].endswith("check_ota_layout.py"))
+            self.assertEqual(ancestor.args[0][-1], "bbbbbbbb")
+            data = json.loads(upload.kwargs["input"])
+            self.assertEqual((data["current"], data["target"]), ("aaaaaaaa", "bbbbbbbb"))
+
+    def test_build_uart_does_not_use_ssh(self):
+        with patch("sys.argv", ["jetson_ota.py", "build-uart"]), \
+                patch.object(jetson_ota, "revision", return_value="bbbbbbbb"), \
+                patch("getpass.getpass", side_effect=AssertionError("unexpected sudo")), \
+                patch("pathlib.Path.read_bytes", return_value=b"\xe9test"), patch("subprocess.run") as run:
+            self.assertEqual(jetson_ota.main(), 0)
+            self.assertNotIn("ssh", [call.args[0][0] for call in run.call_args_list])
+
+    def test_guarded_order_and_no_retries(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        data = dict(mode="update", current="aaaaaaaa", target="bbbbbbbb",
+                    sudo="", wifi="", auth="", image="image")
+        order = ["prepare", "update", "ready", "write", "open", "auth", "close", "verified"]
+        for fail in order + [None]:
+            seen = []
+
+            def event(name):
+                seen.append(name)
+                if name == fail:
+                    raise RuntimeError("blocked")
+
+            def session(d):
+                event(d["mode"])
+                if d["mode"] == "update":
+                    remote.transfer(d, "127.0.0.1")
+                else:
+                    self.assertNotIn("image", d)
+
+            with TemporaryDirectory() as directory, patch.object(Path, "home", return_value=Path(directory)), \
+                    patch.object(remote.json, "load", return_value=data), patch.object(remote, "session", session), \
+                    patch.object(remote, "controller", side_effect=lambda d, a: event(a)), \
+                    patch.object(remote, "authenticate"), patch.object(remote.time, "sleep"), \
+                    patch.object(remote, "upload", side_effect=lambda d, ip: event("write")):
+                (Path(directory) / ".local/share/salus_robot/control").mkdir(parents=True)
+                if fail:
+                    with self.assertRaises(RuntimeError):
+                        remote.remote()
+                    expected = order[:order.index(fail)+1]
+                    if fail in ("update", "ready", "write"):
+                        expected.append("cleanup")
+                    self.assertEqual(seen, expected)
+                else:
+                    remote.remote()
+                    self.assertEqual(seen, order)

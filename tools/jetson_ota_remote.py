@@ -104,6 +104,10 @@ def upload(data, ip):
 
 def controller(data, action="check"):
     args = [] if action == "check" else [action, data["target"]]
+    if action in ("prepare", "ready", "cleanup"):
+        args = [action, data["current"]]
+        if action == "prepare":
+            args.append(data["target"])
     subprocess.run(["docker", "exec", "-i", "salus-robot-real-runtime", "bash", "-ec",
                     'source /opt/ros/humble/setup.bash; source /ros2_ws/install/setup.bash; '
                     'python3 -Bu - "$@"', "ota", *args], text=True, input=data["preflight"],
@@ -111,9 +115,9 @@ def controller(data, action="check"):
 
 
 def transfer(data, ip):
-    if data["mode"] in ("trial-60", "install-uart"):
+    if data["mode"] in ("trial-60", "install-uart", "update"):
         authenticate(ip, data["auth"])
-        controller(data)
+        controller(data, "ready" if data["mode"] == "update" else "check")
     else:
         probe(ip)
         time.sleep(1)
@@ -137,7 +141,7 @@ def session(data):
          "ipv4.never-default", "yes", "ipv4.ignore-auto-dns", "yes",
          "ipv4.ignore-auto-routes", "yes", "ipv6.method", "disabled")
     try:
-        seconds = 600 if mode in ("flash", "trial-60", "install-uart") else 60
+        seconds = 600 if mode in ("flash", "trial-60", "install-uart", "update") else 60
         root("systemd-run", "--unit=" + name, f"--on-active={seconds}s",
              "--timer-property=AccuracySec=1s", "/usr/bin/nmcli", "con", "delete", name)
         subprocess.run(["systemctl", "is-active", name + ".timer"], check=True)
@@ -152,7 +156,7 @@ def session(data):
             probe(ip)
         elif mode == "auth":
             authenticate(ip, data["auth"])
-        elif mode in ("flash", "trial-60", "install-uart"):
+        elif mode in ("flash", "trial-60", "install-uart", "update"):
             transfer(data, ip)
         elif mode == "connect":
             print("Conexión temporal disponible desde otra sesión SSH")
@@ -170,9 +174,28 @@ def session(data):
 
 def remote():
     data = json.load(sys.stdin)
-    session(data)
-    if data["mode"] == "install-uart":
-        time.sleep(2)
+    if data["mode"] == "update":
+        import fcntl
+        with (Path.home() / ".local/share/salus_robot/control/ota.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            run_session(data)
+    else:
+        run_session(data)
+
+
+def run_session(data):
+    if data["mode"] == "update":
+        controller(data, "prepare")
+        try:
+            session(data)
+        except Exception:
+            # Only close the original AP. Never confirm or retransmit on an ambiguous result.
+            controller(data, "cleanup")
+            raise
+    else:
+        session(data)
+    if data["mode"] in ("install-uart", "update"):
+        time.sleep(6 if data["mode"] == "update" else 2)
         controller(data, "open")
         # New WiFi session, without a firmware payload. On failure do not
         # issue the closing command. The independent supervisor rolls back.
