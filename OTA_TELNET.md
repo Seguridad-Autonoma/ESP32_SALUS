@@ -16,13 +16,13 @@ reservan a la migración inicial con sus imágenes fijas.
 
 Mantener el robot inmovilizado, sin misión, tracción físicamente aislada,
 parada remota activa, E-stop accesible y alimentación estable. Verificar
-la recuperación antes de instalar. El ejemplo toma f1cad313 como origen.
+la recuperación antes de instalar. El ejemplo toma 2324159a como origen.
 Sustituirlo por la revisión real que entrega la operación UART 11.
 
 ```bash
 git fetch origin main
 python3 tools/jetson_ota.py build-uart
-python3 tools/jetson_ota.py update --current f1cad313
+python3 tools/jetson_ota.py update --current 2324159a
 ```
 
 Ambos comandos compilan `esp32dev-ota-uart` desde un árbol limpio que
@@ -116,7 +116,9 @@ El 17/12/2026 la ESP32 aceptó la credencial y volvió a responder AUTH tras
 la prueba. El perfil temporal fue eliminado. No se probó escritura, reinicio
 ni recuperación física.
 
-### Flasheo real, solo durante mantenimiento autorizado
+### Flasheo histórico con AP permanente, solo durante mantenimiento autorizado
+
+Para el robot con WiFi bajo demanda usar [update](#actualización-normal-con-wifi-bajo-demanda).
 
 Leer primero la sección de recuperación al final. Mantener parada remota UART activa,
 tracción deshabilitada y velocidad solicitada cero durante el nuevo arranque.
