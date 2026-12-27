@@ -1,4 +1,4 @@
-# #39 · Ventana OTA por UART — prototipo local
+# #39 · Ventana OTA por UART — ensayo de campo
 
 ## Ensayo puntual de reversión
 
@@ -22,6 +22,26 @@ Registrar las revisiones durante la prueba, comprobar la vuelta a bdb10b82,
 el nuevo identificador de arranque y la parada, y repetir la autenticación
 por OTA sin imagen. No repetir una carga si hay dudas sobre la transferencia.
 El éxito del transporte por sí solo no acredita la reversión.
+
+## Ensayo real del 27/12/2026 · Reversión y acceso OTA confirmados
+
+La Jetson b649229 mantuvo la parada remota. El operador confirmó tracción aislada, alimentación estable y E-stop accesible, y autorizó la excepción sin rescate por cable. Robot en reposo, sin misión. Se transfirió una sola imagen de 915.200 bytes, 74f5e235, con SHA-256 `ed4bc7f520472ca98d862db8fcbab34056159fcef9309e010644ea86f5ad4333`. La revisión de partida y final fue bdb10b82.
+
+| Tiempo desde el inicio del registro | Evidencia |
+|---|---|
+| 0–70,8 s | Firmware de campo, arranque 2802402821. El primer intento venció antes del desafío de autenticación, sin transferencia. El segundo autenticó y transfirió la imagen una vez. |
+| 71,7 s | Vuelven las tramas de control. A los 72,25 s se lee 74f5e235. Estado OTA por UART con AP apagado, causa de reset 3 y carga bloqueada. |
+| 71,693–131,895 s | 60,202 s de recepción continua. 6.018 tramas de control RX y 3.010 TX, sin incrementos CRC, TX ni bytes descartados. |
+| 132,0–140,9 s | Reinicio de retorno sin intervención. Hueco de 8,9 s en el contador RX. Una lectura de revisión venció durante ese intervalo. |
+| 141,46 s | La revisión responde bdb10b82. Nuevo arranque 3047500510. |
+
+La duración se estimó con contadores ROS muestreados a 10 Hz. Hubo cuatro errores CRC en la captura completa de 150,3 s, dos anteriores al primer reinicio y uno en cada transición. No se registraron errores de TX. No inferir el estado físico de actuadores durante los huecos de telemetría.
+
+La transferencia informó éxito, pero la verificación inmediata de la ruta tras desconectar devolvió error. Se confirmó la restauración de Ethernet independientemente. Se corrigió la comprobación para esperar hasta cinco segundos a que se retire la ruta temporal sin repetir la carga.
+
+Después de la vuelta se comprobó la autenticación OTA de tamaño cero y un nuevo desafío AUTH. La Jetson eliminó el perfil temporal, WiFi quedó desconectado y Ethernet activo. En la última lectura UART hubo 125/125 muestras frescas, 1.240 tramas RX y 620 TX, sin errores CRC ni TX. Parada activa, freno al 100 %, tracción deshabilitada y velocidad cero. Sin movimiento ni intervención de Telnet.
+
+El ensayo valida este retorno y la autenticación posterior en la unidad de campo. Quedan fuera la apertura y cierre del AP por UART en hardware, una segunda carga completa, la operación permanente sin WiFi y la recuperación ante fallos distintos.
 
 ## Línea base del 27/12/2026, 12:57:45 ART
 
@@ -63,6 +83,6 @@ La apertura requiere parada remota en la Jetson, trama fresca con parada y freno
 ## Validación local y riesgos abiertos
 
 - Las pruebas de host ejercitan la tarea real con red, reloj y actuadores simulados. Cubren rechazo en movimiento y por RC, caducidad y reutilización del testigo, permiso de parada, apertura y cierre, vencimiento, UART antigua, fallo de encendido y apagado, validación y rescate. El perfil habitual conserva sus pruebas independientes.
-- Pasaron 36 escenarios del supervisor de referencia y 36 del ensayo, incluidas pérdida de tareas, temporizador, imagen ya válida y reversión rechazada. Se verificaron 200 ciclos UART con y sin diagnósticos. Pasaron 84 pruebas focalizadas de ROS y dos ciclos simulados de apertura y cierre. No hubo transferencia ni reinicio físicos.
-- En la Jetson observada (96f1ae3) está activo el servicio de mantenimiento, pero el cliente instalado admite operaciones 0–15 y espera la revisión f16f7d09. El perfil requiere las operaciones 32–34 y una revisión diferente. Preparar y comprobar primero un cliente compatible con la transición de versiones, manteniendo la comprobación de revisión. Falta desacoplar el rescate de esa dependencia, sin perder las comprobaciones que protegen las escrituras. No se cambió la herramienta de transferencia.
+- Pasaron 36 escenarios del supervisor de referencia y 36 del ensayo, incluidas pérdida de tareas, temporizador, imagen ya válida y reversión rechazada. Se verificaron 200 ciclos UART con y sin diagnósticos. Pasaron 84 pruebas focalizadas de ROS y dos ciclos simulados de apertura y cierre. Esas pruebas iniciales fueron de software. La verificación física posterior se describe arriba.
+- El controlador b649229 de la Jetson sustituyó a 96f1ae3. Mantiene el permiso de dirección separado de la revisión de radio 74f5e235. El servicio siguió activo durante todo el ensayo. La herramienta pasó 13 pruebas de host.
 - Un AP puede tener IP aunque el servidor no acepte una nueva carga. Antes de habilitar esta arquitectura en campo hace falta asegurar recuperación si una imagen inicia y valida correctamente las tareas, pero la siguiente carga falla. Mantener una vía de rescate independiente de la aplicación candidata y probar el regreso a una imagen conocida.
