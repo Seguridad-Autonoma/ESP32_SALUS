@@ -20,6 +20,12 @@ volatile uint32_t g_transitionsInvalidJump = 0;
 volatile uint32_t g_isrCount = 0;
 volatile int8_t g_directionSign = 0;
 
+// Keep the edge clock separate from the age of the last accepted speed.
+constexpr uint32_t kMinHallPeriodUs = 500;
+bool g_haveEdge = false;
+int8_t g_lastEdgeSign = 0;  // Zero until there is a clean timing reference.
+uint32_t g_lastEdgeUs = 0;
+
 constexpr uint8_t kHallStateCount = 6;
 constexpr uint8_t kHallSequence[kHallStateCount] = {
     0b001,
@@ -105,18 +111,14 @@ void IRAM_ATTR onHallSensorChange() {
     return;
   }
 
-  const uint8_t changedBits = currentMask ^ previousMask;
-  if (__builtin_popcount(static_cast<unsigned int>(changedBits)) != 1) {
-    g_window.clear();
-    g_detail.lastUs = nowUs;
-    g_detail.edge = (previousMask << 3) | currentMask;
-    g_transitionsInvalidJump++;
-    portEXIT_CRITICAL_ISR(&g_mux);
-    return;
-  }
-
+  // Only neighbours in the six-state sequence can produce a direction.
   int8_t directionSign = directionSignFromTransition(previousMask, currentMask);
-  if (directionSign == 0) {
+  const uint32_t periodUs = nowUs - g_lastEdgeUs;
+  const bool tooShort = g_haveEdge && periodUs < kMinHallPeriodUs;
+  g_lastEdgeUs = nowUs;
+  g_haveEdge = true;
+  if (directionSign == 0 || tooShort) {
+    g_lastEdgeSign = 0;
     g_window.clear();
     g_detail.lastUs = nowUs;
     g_detail.edge = (previousMask << 3) | currentMask;
@@ -127,19 +129,20 @@ void IRAM_ATTR onHallSensorChange() {
   if (g_config.directionInverted) {
     directionSign = static_cast<int8_t>(-directionSign);
   }
-  if (directionSign != g_directionSign || nowUs == g_lastTransitionUs ||
-      uint32_t(nowUs - g_lastTransitionUs) > g_config.rpmTimeoutUs) {
-    g_window.clear();
-  }
-  g_window.push(nowUs);
-  g_directionSign = directionSign;
-
-  if (g_lastTransitionUs != 0U) {
-    g_transitionPeriodUs = nowUs - g_lastTransitionUs;
+  // After a burst, the first clean edge is only an anchor. Never measure
+  // across a rejected edge or renew the previous sample while re-anchoring.
+  if (g_lastEdgeSign != 0) {
+    if (directionSign != g_lastEdgeSign || periodUs > g_config.rpmTimeoutUs) {
+      g_window.clear();
+    }
+    g_transitionPeriodUs = periodUs;
+    g_lastTransitionUs = nowUs;
+    g_directionSign = directionSign;
     g_hasTransition = true;
     g_transitionsOk++;
   }
-  g_lastTransitionUs = nowUs;
+  g_lastEdgeSign = directionSign;
+  g_window.push(nowUs);
   portEXIT_CRITICAL_ISR(&g_mux);
 }
 
@@ -204,6 +207,8 @@ bool hallSpeedInit(const HallSpeedConfig& config) {
   g_hasTransition = false;
   g_transitionPeriodUs = 0;
   g_lastTransitionUs = 0;
+  g_haveEdge = false;
+  g_lastEdgeSign = 0;
   const uint8_t nextEpoch = g_detail.epoch + 1;
   g_detail = {};
   g_detail.epoch = nextEpoch;
@@ -241,7 +246,7 @@ bool hallSpeedGetSnapshot(HallSpeedSnapshot& snapshot, HallWindow* window) {
 
   portENTER_CRITICAL(&g_mux);
   if (window) {
-    if (g_window.size && uint32_t(micros() - g_lastTransitionUs) > g_config.rpmTimeoutUs)
+    if (g_window.size && uint32_t(micros() - g_lastEdgeUs) > g_config.rpmTimeoutUs)
       g_window.clear();
     *window = g_window;
   }
@@ -258,10 +263,7 @@ bool hallSpeedGetSnapshot(HallSpeedSnapshot& snapshot, HallWindow* window) {
   portEXIT_CRITICAL(&g_mux);
 
   const uint32_t nowUs = micros();
-  uint32_t ageUs = 0;
-  if (lastTransitionUs != 0U) {
-    ageUs = nowUs - lastTransitionUs;
-  }
+  const uint32_t ageUs = hasTransition ? nowUs - lastTransitionUs : 0U;
 
   const bool transitionFresh = hasTransition && ageUs <= g_config.rpmTimeoutUs;
   float rpm = 0.0f;
@@ -309,6 +311,8 @@ void hallSpeedResetStats() {
   g_hasTransition = false;
   g_transitionPeriodUs = 0;
   g_lastTransitionUs = 0;
+  g_haveEdge = false;
+  g_lastEdgeSign = 0;
   const uint8_t nextEpoch = g_detail.epoch + 1;
   g_detail = {};
   g_detail.epoch = nextEpoch;
