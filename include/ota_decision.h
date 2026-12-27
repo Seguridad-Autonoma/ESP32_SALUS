@@ -1,5 +1,8 @@
 #pragma once
 #include <stdint.h>
+#if defined(SALUS_UART_OTA) && SALUS_UART_OTA != 1 && SALUS_UART_OTA != 2
+#error "Unknown UART OTA profile"
+#endif
 
 namespace otaGuard {
 enum class Decision { Wait, Commit, Revert, Hold, Normal };
@@ -8,7 +11,7 @@ struct Trial {
   bool tracking = false;
   Decision sample(uint32_t now, bool ok) {
     if (now - start >= 60000) return Decision::Revert;
-#ifdef SALUS_UART_OTA
+#if SALUS_UART_OTA == 1
     // Bench rehearsal only. Local health (including AP IP) cannot prove that
     // the Jetson can reach the updater. Never accept this trial permanently.
     (void)ok;

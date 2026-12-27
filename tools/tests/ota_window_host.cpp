@@ -37,7 +37,17 @@ struct {
   bool mode(int m) { assert(m==0); on=stuck; return !on; }
   int getMode(){return on;}
 } WiFi;
+enum ota_error_t { OTA_BEGIN_ERROR, OTA_AUTH_ERROR };
+constexpr int U_FLASH=0, UPDATE_ERROR_SIZE=5;
+static struct { int getError() { return UPDATE_ERROR_SIZE; } } Update [[maybe_unused]];
+struct Reset {};
+void esp_restart() { throw Reset{}; }
 struct {
+  void (*start)()=nullptr;
+  void (*error)(ota_error_t)=nullptr;
+  void onStart(void (*fn)()) { start=fn; }
+  void onError(void (*fn)(ota_error_t)) { error=fn; }
+  int getCommand() { return U_FLASH; }
   int calls=0;
   void handle() { assert(otaGuard::active() && WiFi.on); ++calls; }
   void end() {}
@@ -108,12 +118,20 @@ void vTaskDelay(unsigned) {
     case 17: assert(state==Off && !WiFi.on);openWindow();break;
     case 18: assert(state==Ready && WiFi.on && otaGuard::mode==Mode::Trial);break;
     case 19:
-      assert(ArduinoOTA.calls==1 && !otaGuard::acceptsUpload());
+#if SALUS_UART_OTA == 2
+      assert(ArduinoOTA.calls==2);
+      try { ArduinoOTA.start(); assert(false); } catch (Reset&) {}
+      ArduinoOTA.error(OTA_AUTH_ERROR);
+      assert(!authenticated);
+#else
+      assert(ArduinoOTA.calls==1);
+#endif
+      assert(!otaGuard::acceptsUpload());
       command(Status,Ready);command(Close,Closing);break;
     case 20: assert(state==Held && !WiFi.on && otaGuard::mode==Mode::Trial);break;
     case 21: assert(state==Off && otaGuard::mode==Mode::Trial);openWindow();break;
     case 22: assert(state==Ready && WiFi.on && otaGuard::mode==Mode::Trial);now+=121;break;
-    case 23: assert(state==Closing && ArduinoOTA.calls==1);break;
+    case 23: assert(state==Closing && ArduinoOTA.calls==SALUS_UART_OTA);break;
     case 24: assert(state==Held && !WiFi.on);cmd.lastFrameTick=now;break;
     case 25:
       assert(state==Off && otaGuard::mode==Mode::Trial);
@@ -124,7 +142,24 @@ void vTaskDelay(unsigned) {
     case 28: assert(state==Held && !WiFi.on);break;
     case 29: assert(state==Off);failStart=false;otaGuard::mode=Mode::Recovery;break;
     case 30:
-      assert(state==Recovery && WiFi.on && ArduinoOTA.calls==2);
+      assert(state==Recovery && WiFi.on && ArduinoOTA.calls==1+SALUS_UART_OTA);
+#if SALUS_UART_OTA == 2
+      state=Off; WiFi.on=false; otaGuard::mode=Mode::Trial;openWindow();break;
+    case 31:
+      assert(state==Ready && !authenticated); ArduinoOTA.error(OTA_BEGIN_ERROR);
+      command(Status,Ready);command(Close,Closing);break;
+    case 32:
+      assert(state==Trial && !WiFi.on && !otaGuard::pulses);
+      command(Status,Trial);command(Open,Trial,2);break;
+    case 33:
+      assert(otaGuard::pulses==1 && !otaGuard::acceptsUpload());
+      otaGuard::mode=Mode::Normal; break;
+    case 34:
+      assert(state==Off);openWindow();break;
+    case 35:
+      assert(state==Ready && otaGuard::mode==Mode::Maintenance);
+      ArduinoOTA.start(); // permitted only after validation
+#endif
       throw Done{};
     default: assert(false);
   }

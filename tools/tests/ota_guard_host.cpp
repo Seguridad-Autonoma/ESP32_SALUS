@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
     otaGuard::service(server);
     if(s=="valid") {
       assert(server.calls==1);
-#ifdef SALUS_UART_OTA
+#if SALUS_UART_OTA == 1
       assert(otaGuard::recovering());
 #else
       assert(!otaGuard::active());
@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
       }
       otaGuard::poll();
       otaGuard::service(server);
-#ifdef SALUS_UART_OTA
+#if SALUS_UART_OTA == 1
       assert(!confirms && otaGuard::active());
       if (!otaGuard::recovering()) assert(server.calls==0);
 #endif
@@ -151,7 +151,7 @@ int main(int argc, char** argv) {
     assert(otaGuard::active());
     if(reason==RESTART) assert(s=="hang" && !confirms && !rollbacks);
     else {
-#ifdef SALUS_UART_OTA
+#if SALUS_UART_OTA == 1
       assert(rollbacks==1 && !confirms && !refused);
       assert(clockMs-start==(timerFail ? 0u : 60000u));
 #else
