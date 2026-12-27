@@ -10,3 +10,8 @@ cases=(same-slot no-slot overlap no-data short-data timer-refused valid serial u
        hang gap stale released transient armed command hall moving brake ok lost{0..3} bad{0..3})
 for scenario in "${cases[@]}"; do "$tmp/test" "$scenario"; done
 echo "PASS: ${#cases[@]} OTA supervisor cases (IDF and peripherals simulated)"
+
+g++ -std=c++17 -DSALUS_UART_OTA -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover \
+  -I"$tmp" -Iinclude tools/tests/ota_guard_host.cpp -o "$tmp/rehearsal"
+for scenario in "${cases[@]}"; do "$tmp/rehearsal" "$scenario"; done
+echo "PASS: ${#cases[@]} bench-only OTA cases (no trial confirmation)"

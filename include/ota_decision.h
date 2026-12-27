@@ -8,6 +8,12 @@ struct Trial {
   bool tracking = false;
   Decision sample(uint32_t now, bool ok) {
     if (now - start >= 60000) return Decision::Revert;
+#ifdef SALUS_UART_OTA
+    // Bench rehearsal only. Local health (including AP IP) cannot prove that
+    // the Jetson can reach the updater. Never accept this trial permanently.
+    (void)ok;
+    return Decision::Wait;
+#else
     if (now - last > 250 || !ok) tracking = false;
     last = now;
     if (!ok) return Decision::Wait;
@@ -16,6 +22,7 @@ struct Trial {
       tracking = true;
     }
     return now - since >= 5000 ? Decision::Commit : Decision::Wait;
+#endif
   }
 };
 

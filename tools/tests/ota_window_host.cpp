@@ -31,7 +31,8 @@ void pulse(Signal s, bool good) { assert(s==Signal::Network && good); ++pulses; 
 }
 constexpr int WIFI_OFF=0;
 struct {
-  bool on=false, stuck=false;
+  bool on=false, stuck=false, persist=true;
+  void persistent(bool enabled) { assert(!on);persist=enabled; }
   int softAPIP() { return on; }
   bool mode(int m) { assert(m==0); on=stuck; return !on; }
   int getMode(){return on;}
@@ -43,7 +44,7 @@ struct {
 } ArduinoOTA;
 int starts=0;
 bool failStart=false;
-bool startMaintenanceAp(){assert(otaGuard::active());++starts;WiFi.on=true;return !failStart;}
+bool startMaintenanceAp(){assert(otaGuard::active() && !WiFi.persist);++starts;WiFi.on=true;return !failStart;}
 void vTaskDelay(unsigned);
 
 #include "../../src/ota_window.cpp"
@@ -54,6 +55,7 @@ void command(uint8_t op, State expected, int result=0) {
   uint8_t reply[8]{}, empty[8]{};
   handle(op,op==Status ? empty : nonce,now,0x76543211,reply);
   assert(reply[0]==result && reply[1]==expected && reply[2]==7);
+  assert(reply[3]==(otaGuard::mode==Mode::Trial));
   if(op==Status) memcpy(nonce,reply+4,4);
 }
 void openWindow() {
@@ -103,15 +105,25 @@ void vTaskDelay(unsigned) {
     case 14: assert(state==Closing);break;
     case 15: assert(state==Held);cmd.lastFrameTick=now;break;
     case 16: assert(state==Off);otaGuard::mode=Mode::Trial;break;
-    case 17:
-      assert(state==Trial && WiFi.on && otaGuard::pulses==1 && ArduinoOTA.calls==1);
+    case 17: assert(state==Off && !WiFi.on);openWindow();break;
+    case 18: assert(state==Ready && WiFi.on && otaGuard::mode==Mode::Trial);break;
+    case 19:
+      assert(ArduinoOTA.calls==1 && !otaGuard::acceptsUpload());
+      command(Status,Ready);command(Close,Closing);break;
+    case 20: assert(state==Held && !WiFi.on && otaGuard::mode==Mode::Trial);break;
+    case 21: assert(state==Off && otaGuard::mode==Mode::Trial);openWindow();break;
+    case 22: assert(state==Ready && WiFi.on && otaGuard::mode==Mode::Trial);now+=121;break;
+    case 23: assert(state==Closing && ArduinoOTA.calls==1);break;
+    case 24: assert(state==Held && !WiFi.on);cmd.lastFrameTick=now;break;
+    case 25:
+      assert(state==Off && otaGuard::mode==Mode::Trial);
+      // Emulate a new session on a previously valid image.
       otaGuard::mode=Mode::Normal;break;
-    case 18: assert(state==Held && !WiFi.on);break;
-    case 19: assert(state==Off);openWindow();failStart=true;break;
-    case 20: assert(state==Closing && otaGuard::active());break;
-    case 21: assert(state==Held && !WiFi.on);break;
-    case 22: assert(state==Off);failStart=false;otaGuard::mode=Mode::Recovery;break;
-    case 23:
+    case 26: assert(state==Off);openWindow();failStart=true;break;
+    case 27: assert(state==Closing && otaGuard::active());break;
+    case 28: assert(state==Held && !WiFi.on);break;
+    case 29: assert(state==Off);failStart=false;otaGuard::mode=Mode::Recovery;break;
+    case 30:
       assert(state==Recovery && WiFi.on && ArduinoOTA.calls==2);
       throw Done{};
     default: assert(false);
