@@ -1335,7 +1335,7 @@ void taskQuadDriveControl(void* parameter) {
     bool pwmOverrideEnabled = false;
     int pwmOverridePercent = 0;
     quadDriveGetPwmOverride(pwmOverrideEnabled, pwmOverridePercent);
-    if (rcSafetyLockActive || piEstopActive || waitingForNeutral) {
+    if (rcSafetyLockActive || piEstopActive || waitingForNeutral || uartEstopLatch.fullBrake()) {
       speedTargetOverrideEnabled = false;
       speedTargetOverrideMps = 0.0f;
       pwmOverrideEnabled = false;
@@ -1357,7 +1357,8 @@ void taskQuadDriveControl(void* parameter) {
     const bool piBrakeActive = piFresh && !piEstopActive && (piBrakePercent > 0u);
     const bool piDriveEnabled = piFresh && piSnapshot.driveEnabled;
     const bool piSpeedPidRequested = piDriveEnabled && !piEstopActive && !piBrakeActive;
-    const bool piBlocksRc = piEstopActive || piDriveEnabled || piBrakeActive;
+    const bool piBlocksRc = piEstopActive || piDriveEnabled || piBrakeActive ||
+                            uartEstopLatch.fullBrake();
     const bool rcAuthorityAllowed = !rcSafetyLockActive && !speedTargetOverrideEnabled && !piBlocksRc;
     const bool rcAllowedWithPiPassive = piFresh && !piBlocksRc && !speedTargetOverrideEnabled;
     const bool rcBlockedByPi = piFresh && piBlocksRc && !speedTargetOverrideEnabled;

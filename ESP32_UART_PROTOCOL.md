@@ -579,3 +579,22 @@ jitter, pila y descartes antes de integrar. El límite sostenido calculado con
 0x55, 0xF3 y 0xF4 es 1678 B/s, 14,57 % de TX, sin mantenimiento ni otros logs.
 Instalar primero el receptor y verificar el emparejamiento de revisión.
 No cambia el PID, la política de tracción ni la calibración.
+
+### Ensayo local de freno de trayectoria · UART v2
+
+El prototipo ROS usa la combinación existente de tracción deshabilitada,
+consigna cero, freno 100 y E-STOP inactivo para el freno transitorio por
+margen de ruta. La placa no recibe el identificador de fuente ROS. La
+protección adicional se aplica a cualquier trama de freno completo con
+tracción deshabilitada. En esa condición se inhiben las anulaciones de
+velocidad y PWM y se impide transferir autoridad a RC durante un corte
+de UART. El corte conserva la espera de neutro, incluso si se detecta
+por la separación entre dos tramas frescas. La espera por pérdida de
+UART no acredita E-STOP para mantenimiento. El arranque y cualquier
+E-STOP real siguen requiriendo neutro. La parada de emergencia tiene
+prioridad y una orden de marcha no la borra.
+
+Pruebas de PC en `tools/tests/full_brake.cpp` y
+`tools/tests/uart_estop_latch.cpp`. Pendiente banco físico sin tracción
+para validar la salida de freno, prioridades de RC, pérdida de UART y
+reinicio antes de autorizar este uso del protocolo.
