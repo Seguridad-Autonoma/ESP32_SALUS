@@ -36,6 +36,11 @@ def main():
 using std::isfinite;
 namespace otaGuard {
 enum class Signal { Telemetry };
+enum class Mode { Trial, Maintenance, Recovery };
+struct ModeState {
+    Mode current = Mode::Trial;
+    Mode load() const { return current; }
+} mode;
 bool updating = false;
 unsigned pulses = 0;
 bool active() { return updating; }
@@ -68,7 +73,8 @@ struct HallSpeedSnapshot {
     uint32_t transitionsInvalidJump = 0, transitionsInvalidState = 0;
 };
 enum class SteeringInterlock { Ready, Holding, StaleTrip, SensorTrip };
-SteeringInterlock steeringHealthSnapshot() { return SteeringInterlock::Ready; }
+SteeringInterlock interlock = SteeringInterlock::Ready;
+SteeringInterlock steeringHealthSnapshot() { return interlock; }
 uint32_t esp_random() { return 123; }
 constexpr uint16_t kSpeedTelemetryNotAvailable = 65535;
 constexpr int16_t kSteerTelemetryNotAvailable = INT16_MIN;
@@ -150,6 +156,15 @@ int uart_write_bytes(int, const char* data, size_t size) {
     } else if (size == 8 + SensorHistory::WireSize) {
         assert(!diagnostics && ticks % 500 && static_cast<uint8_t>(data[8]) == 0xF3);
         for (size_t i = 9; i < size; ++i) assert((data[i] & 0xf0) == 0x60);
+        if (otaGuard::active()) {
+            assert(SALUS_AS5600_TRACE && otaGuard::mode.load() == otaGuard::Mode::Trial);
+            const auto mask = ((data[41] & 15) << 4) | (data[42] & 15);
+            if (interlock == SteeringInterlock::StaleTrip) assert(mask & SensorHistory::AngleStale);
+            else {
+                assert(interlock == SteeringInterlock::SensorTrip);
+                assert(mask & SensorHistory::AngleHolding);
+            }
+        }
         ++healthFrames;
     } else assert(size == 8 || (diagnostics && size == 33));
     if (size == 33) {
@@ -214,6 +229,35 @@ int main() {
     otaGuard::updating = true;
     try { taskPiCommsTx(&cfg); } catch (const Done&) {}
     assert(frames == baseline && otaGuard::pulses == 200);
+    for (auto mode : {otaGuard::Mode::Trial, otaGuard::Mode::Recovery, otaGuard::Mode::Maintenance}) {
+        for (auto state : {SteeringInterlock::Holding, SteeringInterlock::StaleTrip,
+                           SteeringInterlock::SensorTrip}) {
+            frames.clear();
+            wire.clear();
+            healthFrames = ticks = otaGuard::pulses = 0;
+            interlock = state;
+            otaGuard::mode.current = mode;
+            try { taskPiCommsTx(&cfg); } catch (const Done&) {}
+            const bool report = SALUS_AS5600_TRACE && mode == otaGuard::Mode::Trial &&
+                                state != SteeringInterlock::Holding;
+            assert(frames.size() == 200 && (report ? healthFrames >= 3 : healthFrames == 0));
+            assert(otaGuard::pulses == 200 - healthFrames);
+            assert(wire.size() == 1600 + healthFrames * SensorHistory::WireSize);
+            for (size_t i = 0; i < frames.size(); ++i) {
+                const auto& f = frames[i];
+                assert(f[1] == (baseline[i][1] | 0x80));
+                for (auto pos : {0,2,3,4,5,6}) assert(f[pos] == baseline[i][pos]);
+                assert(f[7] == crc8_maxim(f.data(), 7));
+            }
+            if (report && std::getenv("SALUS_TX_CAPTURE")) {
+                std::string file = std::getenv("SALUS_TX_CAPTURE");
+                file += state == SteeringInterlock::SensorTrip ? ".fault" : ".stale";
+                std::ofstream out(file, std::ios::binary);
+                out.write(reinterpret_cast<const char*>(wire.data()), wire.size());
+                assert(out.good());
+            }
+        }
+    }
 }
 '''
     with tempfile.TemporaryDirectory(prefix='esp32-uart-regression-') as directory:

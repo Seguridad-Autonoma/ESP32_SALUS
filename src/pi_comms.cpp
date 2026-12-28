@@ -914,6 +914,11 @@ void taskPiCommsTx(void* parameter) {
       frame[6] = brakePercent;
       frame[7] = crc8_maxim(frame, kTxFrameSize - 1);
 
+      // A latched steering trip vetoes OTA confirmation until reboot. Only
+      // then expose its cause via the existing health channel during trial.
+      const bool reportTrialTrip = SALUS_AS5600_TRACE &&
+          (steering == SteeringInterlock::StaleTrip || steering == SteeringInterlock::SensorTrip) &&
+          otaGuard::mode.load() == otaGuard::Mode::Trial;
       uint8_t diagnosticResponse[kSteeringWireSize];
       if (steeringDiagnosticReplyPending() && uart_wait_tx_done(cfg->uartNum, 0) == ESP_OK &&
           steeringDiagnosticResponse(diagnosticResponse, millis())) {
@@ -921,7 +926,7 @@ void taskPiCommsTx(void* parameter) {
         std::memcpy(combined, frame, kTxFrameSize);
         std::memcpy(combined + kTxFrameSize, diagnosticResponse, kSteeringWireSize);
         uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(combined), sizeof(combined));
-      } else if (history.due(nowMs) && !otaGuard::active() &&
+      } else if (history.due(nowMs) && (!otaGuard::active() || reportTrialTrip) &&
                  !steeringDiagnosticReplyPending() && uart_wait_tx_done(cfg->uartNum, 0) == ESP_OK) {
         // Sole UART writer, empty TX queue. One write, regular control first.
         uint8_t combined[kTxFrameSize + SensorHistory::WireSize];

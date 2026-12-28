@@ -642,3 +642,13 @@ descartes por los bytes desconocidos. Pendiente comprobar en banco tiempos,
 pila, continuidad de control, RC, freno y protecciones antes de habilitarlo.
 
 Esta rama estática de banco habilita la opción únicamente en esp32dev-ota-uart.
+
+### Motivo de reversión en el banco AS5600
+
+En esta imagen de diagnóstico, mientras el supervisor se encuentra en Trial,
+se permite emitir el historial 0xF3 únicamente si la protección de dirección ya
+quedó enclavada en StaleTrip o SensorTrip. El receptor distingue steering_stale
+de steering_sensor_hold_or_trip. Un estado transitorio Holding no activa la
+excepción. 0x55 se conserva delante, con prioridad de mantenimiento y TX libre.
+0xF4 y 0xF5 permanecen inhibidos durante la prueba. No se otorga un pulso de
+validación por la extensión y no se modifica la decisión de reversión.
