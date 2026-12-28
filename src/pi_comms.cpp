@@ -2,6 +2,7 @@
 #include "steering_diagnostics.h"
 #include "pi_comms.h"
 #include "sensor_history.h"
+#include "steering_trace.h"
 #include "steering_interlock.h"
 #include "esp_system.h"
 
@@ -362,8 +363,7 @@ void logHallTelemetryTrace(const HallSpeedSnapshot& hall,
   EnviarMensajeTelnet(msg);
 }
 
-int16_t encodeSteerTelemetryCentered(uint8_t& faults) {
-  PidRuntimeSnapshot pidSnapshot{};
+int16_t encodeSteerTelemetryCentered(uint8_t& faults, PidRuntimeSnapshot& pidSnapshot) {
   if (!pidGetRuntimeSnapshot(pidSnapshot) || !pidSnapshot.valid || !pidSnapshot.sensorValid ||
       !isfinite(pidSnapshot.measuredDeg)) {
     return kSteerTelemetryNotAvailable;
@@ -867,6 +867,9 @@ void taskPiCommsTx(void* parameter) {
   TickType_t lastWake = xTaskGetTickCount();
   uint32_t telemetryTxSequence = 0;
   static TractionTrace trace;
+#if SALUS_AS5600_TRACE
+  static SteeringTrace steeringTrace;
+#endif
   static SensorHistory history(esp_random());
   int64_t lastIterationStartUs = esp_timer_get_time();
 
@@ -885,7 +888,8 @@ void taskPiCommsTx(void* parameter) {
       HallSpeedSnapshot hallSnapshot{};
       const bool hallSnapshotOk = hallSpeedGetSnapshot(hallSnapshot);
       const uint16_t speedTelemetry = encodeSpeedTelemetryFromHall(hallSnapshot, hallSnapshotOk);
-      const int16_t steerTelemetry = encodeSteerTelemetryCentered(faults);
+      PidRuntimeSnapshot pidSnapshot{};
+      const int16_t steerTelemetry = encodeSteerTelemetryCentered(faults, pidSnapshot);
       const uint32_t nowMs = millis();
       if (speedTelemetry == kSpeedTelemetryNotAvailable) faults |= SensorHistory::HallUnavailable;
       else if (hallSnapshot.hallMask == 0 || hallSnapshot.hallMask >= 7) faults |= SensorHistory::HallInvalid;
@@ -932,6 +936,16 @@ void taskPiCommsTx(void* parameter) {
         trace.encode(combined + kTxFrameSize, history.boot, nowMs, micros(), hallSnapshot,
                      drive, status, steerTelemetry, crc8_maxim);
         uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(combined), sizeof(combined));
+#if SALUS_AS5600_TRACE
+      } else if (pidSnapshot.angleReadEndUs > 0 && steeringTrace.due(nowMs) &&
+                 !otaGuard::active() && !steeringDiagnosticReplyPending() &&
+                 uart_wait_tx_done(cfg->uartNum, 0) == ESP_OK) {
+        uint8_t combined[kTxFrameSize + SteeringTrace::WireSize];
+        std::memcpy(combined, frame, kTxFrameSize);
+        steeringTrace.encode(combined + kTxFrameSize, nowMs, esp_timer_get_time(), history.boot,
+                             telemetryTxSequence + 1, pidSnapshot, steerTelemetry, crc8_maxim);
+        uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(combined), sizeof(combined));
+#endif
       } else {
         const int sent = uart_write_bytes(cfg->uartNum, reinterpret_cast<const char*>(frame), sizeof(frame));
         if (otaGuard::active()) otaGuard::pulse(otaGuard::Signal::Telemetry, sent == static_cast<int>(sizeof(frame)));

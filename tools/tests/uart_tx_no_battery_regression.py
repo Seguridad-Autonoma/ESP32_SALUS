@@ -30,10 +30,16 @@ def main():
     source = (ROOT / 'src/pi_comms.cpp').read_text()
     stubs = r'''
 #include <cassert>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+using std::isfinite;
 namespace otaGuard {
 enum class Signal { Telemetry };
-bool active() { return false; }
-void pulse(Signal, bool) { assert(false); }
+bool updating = false;
+unsigned pulses = 0;
+bool active() { return updating; }
+void pulse(Signal, bool ok) { assert(ok && updating); ++pulses; }
 }
 #include <cstdint>
 #include <cstddef>
@@ -46,6 +52,7 @@ constexpr TickType_t pdMS_TO_TICKS(int value) { return value; }
 struct PiCommsConfig { TickType_t txTaskPeriod; int uartNum; };
 #include "sensor_history.h"
 #include "traction_trace.h"
+#include "steering_trace.h"
 struct QuadDriveRuntimeSnapshot {
     bool valid = true, directionSwitching = false;
     float speedTargetSignedMps = -1.2;
@@ -86,7 +93,7 @@ bool steeringDiagnosticResponse(uint8_t (&frame)[kSteeringWireSize], uint32_t no
 }
 std::vector<std::array<uint8_t, 8>> frames;
 TickType_t xTaskGetTickCount() { return ticks; }
-int64_t esp_timer_get_time() { return ticks * 1000; }
+int64_t esp_timer_get_time() { return 0x100000000LL + ticks * 1000; }
 uint32_t micros() { return ticks * 1000; }
 void broadcastIf(bool, const char*) {}
 void vTaskDelete(void*) {}
@@ -98,16 +105,45 @@ uint8_t encodeStatusFlags(uint8_t&, uint8_t& brake, uint8_t&, QuadDriveRuntimeSn
 uint16_t encodeSpeedTelemetryFromHall(const HallSpeedSnapshot&, bool ok) {
     return ok ? 123 : 0xFFFF;
 }
-int16_t encodeSteerTelemetryCentered(uint8_t&) {
-    return frames.size() % 2 == 0 ? -123 : INT16_MIN;
+struct PidRuntimeSnapshot {
+    bool valid = true, sensorValid = false, limitLeftActive = false, limitRightActive = false;
+    float measuredDeg = 88.77f;
+    int64_t angleReadEndUs = 0;
+    uint32_t angleReadTimeUs = 222, angleAttempts = 0, angleFaults = 0;
+};
+struct SteeringCalibrationData { bool initialized = true; float adjustedCenterDeg = 90; };
+SteeringCalibrationData steeringCalibrationSnapshot() { return {}; }
+float wrapAngleDegrees(float deg) { return deg; }
+bool pidGetRuntimeSnapshot(PidRuntimeSnapshot& sample) {
+    sample.sensorValid = frames.size() % 2 == 0;
+    sample.angleReadEndUs = esp_timer_get_time() - (ticks % 30) * 1000 - 123;
+    sample.angleAttempts = ticks / 30 + 1;
+    sample.angleFaults = ticks / 300;
+    return true;
 }
-
+std::vector<uint8_t> wire;
+unsigned steeringFrames = 0, lastSteeringMs = 0;
+uint8_t crc8_maxim(const uint8_t*, size_t);
 void recordHallTelemetryCapture(const HallSpeedSnapshot&, bool, uint32_t, uint32_t, uint16_t) {}
 void logHallTelemetryTrace(const HallSpeedSnapshot&, bool, uint32_t, uint32_t, uint16_t) {}
 void logTxFrame(const PiCommsConfig&, uint8_t, uint16_t, int16_t, uint8_t, TickType_t) {}
 void systemDiagReportLoop(SystemDiagTaskId, uint32_t, uint32_t, bool, bool) {}
 int uart_write_bytes(int, const char* data, size_t size) {
-    if (size == 8 + TractionTrace::WireSize) {
+    wire.insert(wire.end(), data, data + size);
+    if (size == 8 + SteeringTrace::WireSize) {
+        assert(SALUS_AS5600_TRACE && !diagnostics && !otaGuard::active() && ticks % 500);
+        assert(ticks - lastSteeringMs >= 110);
+        lastSteeringMs = ticks;
+        assert(static_cast<uint8_t>(data[8]) == 0xF5 && size == 85);
+        for (size_t i = 9; i < size; ++i) assert((data[i] & 0xf0) == 0x60);
+        uint8_t bytes[38];
+        for (size_t i = 0; i < sizeof(bytes); ++i)
+            bytes[i] = ((data[9+2*i] & 15) << 4) | (data[10+2*i] & 15);
+        assert(bytes[0] == 1 && bytes[1] == 123 && bytes[5] == ++steeringFrames);
+        assert(bytes[7] == frames.size() + 1 && bytes[23] == 222);
+        assert(bytes[35] == uint8_t(data[4]) && bytes[36] == uint8_t(data[5]));
+        assert(bytes[37] == crc8_maxim(bytes, 37));
+    } else if (size == 8 + TractionTrace::WireSize) {
         assert(!diagnostics && ticks % 500 && static_cast<uint8_t>(data[8]) == 0xF4);
         assert(size <= 107);
         ++traces;
@@ -159,6 +195,12 @@ int main() {
         assert(f[7] == remainder);
     }
     assert(healthFrames == 3 && traces >= 12 && traces <= 16);
+    assert(SALUS_AS5600_TRACE ? steeringFrames >= 15 : steeringFrames == 0);
+    if (const char* file = std::getenv("SALUS_TX_CAPTURE")) {
+        std::ofstream out(std::string(file) + (SALUS_AS5600_TRACE ? ".on" : ".off"), std::ios::binary);
+        out.write(reinterpret_cast<const char*>(wire.data()), wire.size());
+        assert(out.good());
+    }
     const auto baseline = frames;
     frames.clear();
     ticks = 0;
@@ -166,17 +208,26 @@ int main() {
     try { taskPiCommsTx(&cfg); } catch (const Done&) {}
     assert(frames == baseline);
     assert(diagnosticFrames == 4 && healthFrames == 3);
+    frames.clear();
+    ticks = 0;
+    diagnostics = false;
+    otaGuard::updating = true;
+    try { taskPiCommsTx(&cfg); } catch (const Done&) {}
+    assert(frames == baseline && otaGuard::pulses == 200);
 }
 '''
     with tempfile.TemporaryDirectory(prefix='esp32-uart-regression-') as directory:
         path = Path(directory)
         (path / 'check.cpp').write_text(stubs + '\n' + definition(source, 'uint8_t crc8_maxim(')
+                                      + '\n' + definition(source, 'int16_t encodeSteerTelemetryCentered(')
                                       + '\n' + definition(source, 'void taskPiCommsTx(')
                                       + '\n' + check)
-        subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'include'),
-                        str(path / 'check.cpp'), '-o', str(path / 'check')], check=True)
-        subprocess.run([str(path / 'check')], check=True)
-    print('PASS: 200 TX cycles; identical control frames with diagnostics off/on and busy-TX deferral')
+        for enabled in (0, 1):
+            subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+                            f'-DSALUS_AS5600_TRACE={enabled}', '-I', str(ROOT / 'include'),
+                            str(path / 'check.cpp'), '-o', str(path / 'check')], check=True)
+            subprocess.run([str(path / 'check')], check=True)
+    print('PASS: 200 TX cycles per mode with AS5600 trace off/on, maintenance, busy TX and OTA')
 
 
 if __name__ == '__main__':

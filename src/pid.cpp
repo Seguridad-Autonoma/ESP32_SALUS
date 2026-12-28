@@ -675,6 +675,10 @@ void taskPidControl(void* parameter) {
 
   PidTiming timing;
   AngleGuard angleGuard;
+#if SALUS_AS5600_TRACE
+  uint32_t angleAttempts = 0;
+  uint32_t angleFaults = 0;
+#endif
   for (;;) {
     // RC is optional. Its notifications are not the PID clock.
     ulTaskNotifyTake(pdTRUE, period);
@@ -784,7 +788,13 @@ void taskPidControl(void* parameter) {
         steeringCommand,
         steeringFromPi ? kPiSteeringCommandDeadbandPercent : kRcSteeringCommandDeadbandPercent);
 
+#if SALUS_AS5600_TRACE
+    const int64_t readStartUs = esp_timer_get_time();
+#endif
     const uint16_t rawAngle = cfg->sensor->getAngle();
+#if SALUS_AS5600_TRACE
+    const int64_t readEndUs = esp_timer_get_time();
+#endif
     const auto angleState = angleGuard.sample(rawAngle);
     reportSteeringSample(angleState);
     const bool steeringTrip = SteeringInterlock::tripped(steeringHealth());
@@ -799,6 +809,13 @@ void taskPidControl(void* parameter) {
     runtimeSnapshot.calibrationActive = calibration.active;
     runtimeSnapshot.steeringFromPi = steeringFromPi;
     runtimeSnapshot.sensorValid = measuredDeg >= 0.0f;
+#if SALUS_AS5600_TRACE
+    runtimeSnapshot.angleReadEndUs = readEndUs;
+    runtimeSnapshot.angleReadTimeUs = static_cast<uint32_t>(readEndUs - readStartUs);
+    runtimeSnapshot.angleAttempts = ++angleAttempts;
+    if (angleState == AngleGuard::Fault) ++angleFaults;
+    runtimeSnapshot.angleFaults = angleFaults;
+#endif
     runtimeSnapshot.limitLeftActive = limitLeftActive;
     runtimeSnapshot.limitRightActive = limitRightActive;
     runtimeSnapshot.steeringCommand = steeringCommand;

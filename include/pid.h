@@ -8,6 +8,10 @@
 
 #include "steering_calibration.h"
 
+#ifndef SALUS_AS5600_TRACE
+#define SALUS_AS5600_TRACE 0
+#endif
+
 class AS5600;
 
 class PidController {
@@ -68,6 +72,13 @@ struct PidTaskConfig {
 };
 
 struct PidRuntimeSnapshot {
+#if SALUS_AS5600_TRACE
+  // Passive acquisition diagnostics. Read these with measuredDeg and sensorValid under g_pidMux.
+  int64_t angleReadEndUs;     // Monotonic since boot. Zero before the first completed read.
+  uint32_t angleReadTimeUs;   // Elapsed inside getAngle(), including scheduling delays.
+  uint32_t angleAttempts;     // Completed reads, including rejected and settling samples.
+  uint32_t angleFaults;       // AngleGuard::Fault only, not subsequent settling samples.
+#endif
   bool valid;
   bool calibrationActive;
   bool steeringFromPi;

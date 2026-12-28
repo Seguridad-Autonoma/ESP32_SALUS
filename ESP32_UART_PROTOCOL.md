@@ -598,3 +598,47 @@ Pruebas de PC en `tools/tests/full_brake.cpp` y
 `tools/tests/uart_estop_latch.cpp`. Pendiente banco físico sin tracción
 para validar la salida de freno, prioridades de RC, pérdida de UART y
 reinicio antes de autorizar este uso del protocolo.
+
+## Diagnóstico opcional de adquisición del AS5600 (0xF5, versión 1)
+
+Prototipo de banco para #420 de salus_robot. Compilar con
+`-DSALUS_AS5600_TRACE=1` solo para instrumentar. Por defecto vale 0 y se
+excluyen los tiempos, contadores y envíos. No hay solicitud desde la Jetson.
+El PID mantiene una lectura de ANGLE por vuelta. TX copia una vez el estado
+publicado bajo el bloqueo existente y calcula el ángulo centrado de 0x55.
+
+Se transmite como máximo una vez cada 110 ms, tras la primera lectura. Se
+pospone si hay mantenimiento pendiente, OTA activa, TX ocupado o si ese
+ciclo envía 0xF2, 0xF3 o 0xF4. Una sola escritura contiene 0x55 y después
+0xF5. El nuevo registro de 77 bytes incluye la cabecera, 37 bytes de datos
+y CRC de los datos. Cada byte posterior a la cabecera se transmite como
+dos valores 0x60–0x6F, primero el nibble alto. Mismo CRC de 0xF3, polinomio
+0x31 sin reflexión, inicial cero. El cuerpo sigue el formato little endian
+`<BIHIQIIIIh` previo a la codificación.
+
+| Offset | Tipo | Campo | Significado |
+|---:|---|---|---|
+| 0 | u8 | version | 1 |
+| 1 | u32 | boot | Identificador de arranque compartido con 0xF3 |
+| 5 | u16 | seq | Intentos de emisión 0xF5, desde 1 |
+| 7 | u32 | tx | Número del ciclo 0x55 que acompaña al registro, desde 1 |
+| 11 | u64 | end_us | Reloj monotónico de la ESP32 al volver de getAngle |
+| 19 | u32 | age_us | Tiempo desde end_us al empezar a codificar 0xF5, 0xFFFFFFFF si queda fuera del rango |
+| 23 | u32 | read_us | Tiempo dentro de getAngle, incluidas pausas de planificación |
+| 27 | u32 | attempts | Lecturas terminadas, también rechazos y recuperación |
+| 31 | u32 | faults | Resultados Fault de AngleGuard, incluidos saltos, excluido Settling |
+| 35 | i16 | angle_cdeg | Copia exacta de 0x55 en centésimas de grado, −32768 si no disponible |
+
+Los contadores se desbordan de forma modular. Un intento de emisión no
+confirma recepción. El tiempo de preparación, la cola, el cable, la recepción
+y la publicación quedan fuera de age_us. No restar relojes de equipos distintos.
+La copia del ángulo permite usar el diagnóstico aun si se pierde su 0x55.
+
+A 115200 8N1 se añaden hasta 700 B/s sostenidos, un 6,08 % de TX. El total
+calculado con 0x55, 0xF3 y 0xF4 alcanza 2378 B/s, un 20,64 % sin mantenimiento
+ni otros logs. Una emisión combinada de 85 bytes ocupa 7,38 ms nominales.
+Instalar primero un receptor compatible. El receptor anterior puede sumar
+descartes por los bytes desconocidos. Pendiente comprobar en banco tiempos,
+pila, continuidad de control, RC, freno y protecciones antes de habilitarlo.
+
+Esta rama estática de banco habilita la opción únicamente en esp32dev-ota-uart.
